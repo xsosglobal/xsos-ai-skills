@@ -16,6 +16,8 @@ CHANGELOG 24 节,包永远 review、结不了。规矩是「一个工作包只�
   包号可以在 subject、正文或 Work-Package 尾注里)→ 报错「已上生产的包新增验收条目」。
   没上过生产的包随便长(颗粒度上限由 validate_wbs_pack 管)。
 - `<base>` 就是生产分支本身(发布 PR)时跳过:发布是把已合入的东西带上去,不是加需求。
+- 条目数不超过 `<prod>` 上该包已有条目数的,算「回同步」(先上生产的热修同步回
+  develop),不报错。
 - docs/wbs 从两端提交读,不读工作树。
 
 按仓库开启:`<head>` 上的 `<pack>/granularity-baseline.txt` 存在才以非零退出阻断
@@ -124,7 +126,7 @@ def shipped_commits(repo: Path, prod: str, wp_ids: list[str]) -> dict[str, list[
 def check(repo: Path, rev_range: str, prod: str, pack: str = "docs/wbs") -> dict:
     base, head = split_range(rev_range)
     report: dict = {"range": rev_range, "prod": prod, "enabled": False, "skipped": "",
-                    "grown": [], "errors": [], "warnings": []}
+                    "grown": [], "backsynced": [], "errors": [], "warnings": []}
     head_counts, enabled = measure(repo, head, pack)
     report["enabled"] = enabled
     if same_ref(repo, base, prod):
@@ -137,8 +139,15 @@ def check(repo: Path, rev_range: str, prod: str, pack: str = "docs/wbs") -> dict
         report["warnings"].append(f"{head} 上没有 {pack}/02-wbs.md,跳过")
         return report
     base_counts, _ = measure(repo, base, pack)
+    # 生产分支上已有的验收条目不算新增：先上生产的热修同步回 develop 时，
+    # develop 上原来没有、生产分支上本来就有，带过来是回同步，不是新需求。
+    prod_counts, _ = measure(repo, prod, pack)
+    def allowed(wp: str) -> int:
+        return max(base_counts.get(wp, 0), prod_counts.get(wp, 0))
     grown = [(wp, base_counts.get(wp, 0), n) for wp, n in sorted(head_counts.items())
-             if n > base_counts.get(wp, 0)]
+             if n > allowed(wp)]
+    report["backsynced"] = [wp for wp, n in sorted(head_counts.items())
+                            if base_counts.get(wp, 0) < n <= prod_counts.get(wp, 0)]
     shipped = shipped_commits(repo, prod, [wp for wp, _, _ in grown])
     for wp, before, after in grown:
         commits = shipped.get(wp, [])
