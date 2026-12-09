@@ -234,6 +234,29 @@ class ShippedGrowthTest(unittest.TestCase):
         self.assertEqual(len(report["errors"]), 1, report)
         self.assertIn("WP-FE-301", report["errors"][0])
 
+    def test_hotfix_backsync_from_prod_is_allowed(self):
+        # 热修先上生产：main 上立 WP-FE-302 的验收并改代码，develop 上还没有
+        base = self.repo.git("rev-parse", "HEAD")
+        self.repo.git("checkout", "-q", "main")
+        rows = [("WP-FE-300", "review", "AC-FE-300"), ("WP-FE-301", "todo", "AC-FE-301"),
+                ("WP-FE-302", "review", "AC-FE-302")]
+        self.repo.write("docs/wbs/02-wbs.md", wbs(rows))
+        acc = self.repo.root / "docs/wbs/06-acceptance.md"
+        self.repo.write("docs/wbs/06-acceptance.md",
+                        acc.read_text(encoding="utf-8") + ac_section("AC-FE-302", 2))
+        self.repo.write("src/hot.ts", "h")
+        hot = self.repo.commit("fix: 热修\n\nWork-Package: WP-FE-302")
+        self.repo.git("checkout", "-q", "develop")
+        self.repo.git("cherry-pick", hot)
+        report = G.check(self.repo.root, f"{base}..HEAD", "main")
+        self.assertEqual(report["errors"], [], report)
+        self.assertEqual(report["backsynced"], ["WP-FE-302"])
+        # 回同步之后再多加一条，仍然拦
+        self.grow("WP-FE-302", "### WP-FE-302 再加一条（2026-12-09）\n\n- 新增一条。\n\n")
+        report = G.check(self.repo.root, f"{base}..HEAD", "main")
+        self.assertEqual(len(report["errors"]), 1, report)
+        self.assertIn("WP-FE-302 已上生产", report["errors"][0])
+
     def test_release_pr_is_skipped(self):
         self.grow("WP-FE-300", "### WP-FE-300 包装合并视图（2026-11-07）\n\n- 新增一条。\n\n")
         report = G.check(self.repo.root, "main..HEAD", "main")
