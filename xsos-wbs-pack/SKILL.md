@@ -100,8 +100,11 @@ Read standards in this order when they exist:
    - `rules/operation-trace-rule.md`
    - `rules/qa-rule.md`
    - `rules/ai-agent-rule.md`
+   - `rules/api-rule.md`
 
 Only read standards relevant to the requested work package. Do not load every standard file by default.
+
+Time rule: whenever the work stores, returns, receives, filters or displays a time (database columns, API fields, messages, logs, pages, exports), read the `## Time` section of `rules/api-rule.md` first, even if the package is not about APIs. In short: store UTC; new API fields are Unix milliseconds named `*_at_ms` (durations `*_ms`); show times in the company time zone, defaulting to Beijing, never the browser's or computer's zone; front ends format through one shared formatter, never slice date strings, and test under a non-Beijing `TZ`. 时间规则：凡是存、传、筛选或显示时间的工作，先读 `rules/api-rule.md` 的「时间」一节：存 UTC；新接口字段用 Unix 毫秒、以 `_at_ms` 结尾；按公司时区（默认北京时间）显示，不跟浏览器或电脑；前端只走统一格式化函数、不截日期字符串，并在非北京时区下测试。
 
 If no global standards are found, continue with the local WBS Pack and report that the global standards entrypoint is missing.
 
