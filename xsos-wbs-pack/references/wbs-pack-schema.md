@@ -156,8 +156,8 @@ Status meaning:
 | `done` | 完成 | Done |
 | `cancelled` | 取消 | Cancelled |
 
-Project owners have maximum authority inside their own project and may add project-local work packages directly as `todo`.
-Use `proposed` for non-owner requests, global platform rule changes, or accepted cross-module consensus changes.
+Anyone may add a work package directly as `todo`; no owner approval is needed (2026-12-15). Register it in a docs-only PR first and reserve `refs/xsos/wp/<wp_id>`; code PRs may only name registered packages (`scripts/check_package_registered.py`). If the owner disagrees, set `cancelled` and record the reason.
+`proposed` is only a scratch status for work not yet clear enough to start; a `proposed` package cannot be implemented.
 
 Required for every new work package:
 

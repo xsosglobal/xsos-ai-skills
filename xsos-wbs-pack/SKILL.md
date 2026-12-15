@@ -326,13 +326,13 @@ Allowed status values:
 
 | 状态 | 什么时候进入 | 谁改 | 同时要做的事 |
 |---|---|---|---|
-| `proposed` | 非 owner 提的需求，或改全局规则/跨模块共识的需求 | 立包人 | owner 改成 `todo` 之前不得开工 |
-| `todo` | 立包完成（owner 本人提的本项目需求直接 `todo`） | 立包人 | 先立包再写代码 |
-| `in_progress` | 开始写代码；同一个 PR 里写完的可以不经过这一步 | 实现人 | — |
+| `proposed` | 仅用于尚未想清楚、还不能开工的草稿；立包人想清楚后自己改 `todo`，不等负责人批准（2026-12-15 起） | 立包人 | `proposed` 的包不能被代码 PR 引用，CI 会拦 |
+| `todo` | 立包完成：任何人立包都直接写 `todo`，不需要负责人批准；包号已占号 `refs/xsos/wp/<包号>` | 立包人 | **先立包再写代码**：立包 PR（只改 `docs/`）先合并，代码 PR 才能引用该包；立包与代码不得在同一个 PR |
+| `in_progress` | 开始写代码 | 实现人 | — |
 | `blocked` | 被外部条件卡住（等别的仓库、等业务口径、等权限） | 实现人 | 在 `01-requirements.md` 该包一节写清卡在哪、等谁 |
 | `review` | 实现完成、测试通过、`06-acceptance.md` 的 `Verification:`（立包时写下的完成标准）全部落地，但还没发布到生产 | 实现人，随实现 PR 一起改 | 证据写法：``- `路径` 测试名``；人工证据 `- 人工：…`，写清没做的部分 |
 | `done` | 声明的范围全部完成、基线测试齐全（`check_release_baseline.py` 核对通过），**并随发布合入生产分支** | 发布人，**在发布 PR 里一起改** | 补一条人工证据：发布时间、版本/提交、自检结果；业务与现场验证不阻塞 `done`，但要写进验收证据或风险 |
-| `cancelled` | owner 裁决不做 | owner 或按其裁决改 | 在 `01-requirements.md` 该包一节记裁决人、日期、原因；不删行、不复用编号 |
+| `cancelled` | 负责人不同意该包（事后裁决）或 owner 裁决不做 | owner 或按其裁决改 | 在 `01-requirements.md` 该包一节记裁决人、日期、原因；不删行、不复用编号 |
 
 几条容易错的：
 
@@ -349,12 +349,12 @@ Allowed status values:
 
 ## Adding Work Packages
 
-When adding a work package:
+When adding a work package (rule changed 2026-12-15 by the product owner: register first, then code; registering needs no owner approval; one package does one thing; CI blocks, it does not just warn):
 
-1. If the requester is the project owner, module owner, or tech owner in `OWNERS.md`, they may add project-local work directly as `todo`.
-2. If the requester is not an owner, add it as `proposed`.
-3. If the work changes global platform rules or accepted cross-module consensus, add it as `proposed` even when requested by a project owner.
-4. Do not execute `proposed` work packages until an owner changes them to `todo`.
+1. Anyone may add a work package directly as `todo`; no owner approval is needed. If the owner disagrees, the owner changes it to `cancelled` and records the reason in `01-requirements.md`.
+2. Register before coding. The package must be in `02-wbs.md` on the target branch (status not `proposed`/`cancelled`) and reserved as `refs/xsos/wp/<wp_id>` before any code PR names it. Registration and code must not be in the same PR: open a docs-only registration PR first, merge it, then the code PR. `scripts/check_package_registered.py <base>..HEAD docs/wbs --check-refs` enforces this in CI.
+3. `proposed` is only a scratch status for work that is not yet thought through; a `proposed` package cannot be implemented. Change it to `todo` yourself once it is clear.
+4. One package does one thing, with at most 8 acceptance items; never squash several acceptance items into one line. Split by function; one package doing front end and back end together (fullstack) is fine.
 5. Every new work package must include `acceptance_ref`, `depends_on`, and `outputs`.
 6. Every new work package must add or reference acceptance criteria in `06-acceptance.md`.
 7. Record the reason in `CHANGELOG.md`.
@@ -365,9 +365,12 @@ When adding a work package:
 Use this default:
 
 ```text
-Project owner local change -> status=todo
-Global rule or accepted cross-module consensus change -> status=proposed
+Any registered work -> status=todo (register in a docs-only PR first, reserve refs/xsos/wp/<wp_id>)
+Not yet clear enough to start -> status=proposed (cannot be named by code commits)
+Owner disagrees -> status=cancelled with the reason recorded
 ```
+
+中文：任何人立包都直接写 `todo`，不需要负责人批准（负责人不同意时改 `cancelled` 并记原因）；必须先立包（只改 `docs/` 的 PR 先合并并占号），代码 PR 才能引用；立包与代码不得在同一个 PR；一个包只做一件事、验收不超过 8 条，不得把多条验收压成一行，按功能拆、前后端一起做不算违规；以上由 CI（`check_package_registered.py` + 颗粒度检查）拦截。
 
 ## Bilingual Format
 
@@ -450,6 +453,7 @@ Before final response, check:
 - Read `references/acceptance-rules.md` when writing acceptance criteria.
 - Run `scripts/validate_wbs_pack.py <pack-dir>` for deterministic structure checks.
 - Run `scripts/check_commit_packages.py <base>..HEAD [--pack docs/wbs]` before pushing, and in CI on every pull request, to check rule 17b (commit names a package; Bug-Fix needs Work-Package). It blocks only when `<pack-dir>/commit-check.enabled` exists.
+- Run `scripts/check_package_registered.py <base>..HEAD docs/wbs --check-refs` in CI on every pull request: every commit touching files outside `docs/` must name (subject or `Work-Package:` trailer) a package that is already in `02-wbs.md` of `<base>` with status other than `proposed`/`cancelled`, and (with `--check-refs`) already reserved as `refs/xsos/wp/<wp_id>`. Prefixed cross-repo ids (`repo:WP-XX-NNN`) and docs-only commits are skipped. It always blocks (exit 1), with Chinese and English messages. 中文：代码提交点名的包必须已在目标分支立包且已占号，立包与代码不得同 PR。
 - Run `scripts/check_shipped_package_growth.py <base>..HEAD --prod <prod-ref> [--pack docs/wbs]` in CI on every pull request into the integration branch: a package already in production must not gain acceptance items. It blocks only when `<pack-dir>/granularity-baseline.txt` exists.
 - Run `scripts/render_wbs_board.py <pack-dir> [output.html]` for the read-only board. In v2 it reads the header-driven WP table, the seven-row Artifact Readiness Register, the current approved baseline, and verified production REL evidence as separate layers; v1 keeps the legacy heading-based coverage fallback.
 
