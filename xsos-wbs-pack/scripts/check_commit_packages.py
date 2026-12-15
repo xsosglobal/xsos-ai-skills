@@ -7,9 +7,11 @@
 状态就只能靠人手动改，反馈也只能靠猜「可能相关」。
 
 规则（逐个非合并提交检查）：
-  1. 改了 docs/ 以外文件的提交，提交信息里必须出现至少一个本仓库的包号 WP-XX-NNN，
+  1. 改了豁免路径以外文件的提交，提交信息里必须出现至少一个本仓库的包号 WP-XX-NNN，
      即在 docs/wbs/02-wbs.md 表格里存在（以范围末端提交里的 02-wbs.md 为准）；
-     同时提到别的仓库的包号不算错。只改 docs/ 的提交跳过。
+     同时提到别的仓库的包号不算错。只改豁免路径的提交跳过。豁免路径默认 docs/，仓库可用
+     <pack>/package-exempt-paths.txt 收窄（只能收窄；以范围起点上的版本为准，见 package_exempt_paths.py）；
+     清单无效时无论是否开闸都失败。
   2. 带 `Bug-Fix:` 尾注的提交，尾注值必须是 BUG-<12 位大写十六进制>，并且同时有
      `Work-Package:` 尾注，点名 02-wbs.md 里存在的包号。
 
@@ -28,6 +30,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from package_exempt_paths import DEFAULT_EXEMPT, load_exempt_paths, needs_package as _needs_package  # noqa: E402
+
 ENABLE_FILE = "commit-check.enabled"
 ROW_ID_RE = re.compile(r"^\|\s*(WP-[A-Z]+-\d+)\s*\|", re.M)
 # 与玄枢 feedback-release-trace.js 的 wpPattern 同形：前后不能贴着编号字符。
@@ -40,20 +45,20 @@ def known_packages(wbs_text: str) -> set[str]:
     return set(ROW_ID_RE.findall(wbs_text or ""))
 
 
-def needs_package(paths: list[str]) -> bool:
-    """改了 docs/ 以外的文件才需要点名包号；空提交不需要。"""
-    return any(not p.startswith("docs/") for p in paths)
+def needs_package(paths: list[str], exempt: tuple[str, ...] = DEFAULT_EXEMPT) -> bool:
+    """改了豁免路径以外的文件才需要点名包号；空提交不需要。"""
+    return _needs_package(paths, exempt)
 
 
-def commit_problems(message: str, paths: list[str], known: set[str]) -> list[str]:
+def commit_problems(message: str, paths: list[str], known: set[str], exempt: tuple[str, ...] = DEFAULT_EXEMPT) -> list[str]:
     problems: list[str] = []
     mentioned = list(dict.fromkeys(WP_RE.findall(message)))
     # 提到别的仓库的包号很正常（跨仓库联动），只要求至少点名一个本仓库的包。
-    if needs_package(paths) and not any(wp in known for wp in mentioned):
+    if needs_package(paths, exempt) and not any(wp in known for wp in mentioned):
         if mentioned:
             problems.append(f"提交信息里的包号都不在本仓库 02-wbs.md 里：{', '.join(mentioned)}")
         else:
-            problems.append("改了 docs/ 以外的文件，但提交信息没写包号（例：feat(WP-BE-123): …）")
+            problems.append("改了豁免路径以外的文件，但提交信息没写包号（例：feat(WP-BE-123): …）")
     trailers: dict[str, list[str]] = {}
     for key, value in TRAILER_RE.findall(message):
         trailers.setdefault(key, []).append(value.strip())
@@ -87,12 +92,12 @@ def wbs_at_tip(repo: Path, wbs: Path, rev_range: str) -> str:
         return wbs.read_text(encoding="utf-8")
 
 
-def check_range(repo: Path, rev_range: str, known: set[str]) -> list[tuple[str, str, list[str]]]:
+def check_range(repo: Path, rev_range: str, known: set[str], exempt: tuple[str, ...] = DEFAULT_EXEMPT) -> list[tuple[str, str, list[str]]]:
     failures = []
     for sha in git(repo, "rev-list", "--no-merges", "--reverse", rev_range).split():
         paths = [p for p in git(repo, "diff-tree", "--no-commit-id", "--name-only", "-r", "--root", sha).splitlines() if p]
         message = git(repo, "log", "-1", "--format=%B", sha)
-        problems = commit_problems(message, paths, known)
+        problems = commit_problems(message, paths, known, exempt)
         if problems:
             failures.append((sha[:10], message.splitlines()[0] if message.strip() else "", problems))
     return failures
@@ -111,9 +116,14 @@ def main() -> int:
     enforce = (pack / ENABLE_FILE).exists()
     try:
         repo = Path(git(pack, "rev-parse", "--show-toplevel").strip())
-        failures = check_range(repo, args.range, known_packages(wbs_at_tip(repo, wbs, args.range)))
+        base_ref = args.range.split("..")[0] if ".." in args.range else None
+        exempt = load_exempt_paths(repo, pack, base_ref or None)
+        failures = check_range(repo, args.range, known_packages(wbs_at_tip(repo, wbs, args.range)), exempt)
     except subprocess.CalledProcessError as exc:
         print(f"提交包号检查失败：git 执行出错（{(exc.stderr or '').strip()}）；CI 里先 fetch 对比分支", file=sys.stderr)
+        return 1
+    except ValueError as exc:
+        print(f"提交包号检查失败 / commit package check failed：{exc}", file=sys.stderr)
         return 1
     if not failures:
         print(f"提交包号检查通过（{args.range}）")

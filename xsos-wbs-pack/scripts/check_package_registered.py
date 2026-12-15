@@ -7,7 +7,7 @@ Code commits must name packages that were registered first (WP-RULE-015).
 立包不需要负责人批准，一个包只做一件事，CI 必须拦，不能只提示。
 
 规则（逐个非合并提交检查）：
-  1. 改了 docs/ 以外文件的提交，必须点名本仓库的包：`Work-Package:` 尾注或标题里的 WP-XX-NNN
+  1. 改了豁免路径（默认 docs/）以外文件的提交，必须点名本仓库的包：`Work-Package:` 尾注或标题里的 WP-XX-NNN
      （标题口径与 check_commit_packages.py 一致；正文里随口提到的包号不算）。
   2. 点名的每个本仓库包号，必须已出现在 <base_ref> 版本的 02-wbs.md 里，且状态不是
      proposed / cancelled。立包提交与代码提交在同一个 PR 里时，<base_ref> 上还没有这个包，所以会被拦：
@@ -15,7 +15,8 @@ Code commits must name packages that were registered first (WP-RULE-015).
   3. --check-refs：`git ls-remote origin refs/xsos/wp/<包号>` 必须存在（已占号）。
   4. 带仓库名前缀的包号（如 `xsos-delivery-control:WP-RULE-015`）是跨仓库引用，跳过本仓库校验；
      一个提交只点名了跨仓库包号时也跳过。
-  5. 只改 docs/ 的提交（立包提交）不要求。
+  5. 只改豁免路径的提交（立包提交）不要求。豁免路径默认 docs/，仓库可用
+     <pack>/package-exempt-paths.txt 收窄（只能收窄；以 <base_ref> 上的版本为准，见 package_exempt_paths.py）。
 
 失败退出 1，给中文和英文说明；没有开关文件，调用即阻断。
 
@@ -30,6 +31,9 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Callable
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from package_exempt_paths import DEFAULT_EXEMPT, load_exempt_paths, needs_package as _needs_package  # noqa: E402
 
 # 与 check_commit_packages.py 的 WP_RE 同形：前后不能贴着编号字符。可选的「仓库名:」前缀单独捕获。
 REF_RE = re.compile(r"(?:(?P<repo>[A-Za-z][\w.-]*)[:/])?(?<![A-Z0-9-])(?P<wp>WP-[A-Z]+-\d{1,5})(?![0-9])")
@@ -80,8 +84,8 @@ def local_packages(message: str) -> tuple[list[str], list[str]]:
     return local, foreign
 
 
-def needs_package(paths: list[str]) -> bool:
-    return any(not p.startswith("docs/") for p in paths)
+def needs_package(paths: list[str], exempt: tuple[str, ...] = DEFAULT_EXEMPT) -> bool:
+    return _needs_package(paths, exempt)
 
 
 def commit_problems(
@@ -91,16 +95,17 @@ def commit_problems(
     base_ref: str,
     check_refs: bool = False,
     has_ref: Callable[[str], bool] | None = None,
+    exempt: tuple[str, ...] = DEFAULT_EXEMPT,
 ) -> list[str]:
-    if not needs_package(paths):
+    if not needs_package(paths, exempt):
         return []
     local, foreign = local_packages(message)
     if not local:
         if foreign:
             return []  # 只点名了别的仓库的包：本仓库不校验
         return [
-            "改了 docs/ 以外的文件，但标题和 Work-Package 尾注都没点名包号 / "
-            "touches non-docs files but names no work package in subject or Work-Package trailer"
+            "改了豁免路径以外的文件，但标题和 Work-Package 尾注都没点名包号 / "
+            "touches files outside the exempt paths but names no work package in subject or Work-Package trailer"
         ]
     problems: list[str] = []
     for wp in local:
@@ -148,12 +153,13 @@ def run(
     repo = Path(git(pack, "rev-parse", "--show-toplevel").strip())
     relative = (pack.resolve() / "02-wbs.md").relative_to(repo.resolve()).as_posix()
     statuses = parse_wbs_statuses(git(repo, "show", f"{base_ref}:{relative}"))
+    exempt = load_exempt_paths(repo, pack, base_ref)
     has_ref = ls_remote or (lambda wp: remote_has_ref(repo, wp))
     failures = []
     for sha in git(repo, "rev-list", "--no-merges", "--reverse", rev_range).split():
         paths = [p for p in git(repo, "diff-tree", "--no-commit-id", "--name-only", "-r", "--root", sha).splitlines() if p]
         message = git(repo, "log", "-1", "--format=%B", sha)
-        problems = commit_problems(message, paths, statuses, base_ref, check_refs, has_ref)
+        problems = commit_problems(message, paths, statuses, base_ref, check_refs, has_ref, exempt)
         if problems:
             failures.append((sha[:10], message.splitlines()[0] if message.strip() else "", problems))
     return failures
