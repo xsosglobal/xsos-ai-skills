@@ -1,0 +1,120 @@
+# WP-OPS-001：规则仓库自己接入工作包拦截。PR 到 main 时跑五项独立检查，各自单独显示。
+# 本仓库就是规则源，脚本取仓库内相对路径，不 clone 自己。
+# PR 标题、分支名等外部输入只经环境变量传给脚本，不拼进 shell 命令。
+name: wbs
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+env:
+  # 立包脚本的版本自检会 fetch 远端，CI 里关掉。
+  XSOS_SKILLS_SKIP_UPDATE_CHECK: "1"
+
+jobs:
+  validate:
+    name: 工作包文件校验
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: validate_wbs_pack.py
+        run: python3 xsos-wbs-pack/scripts/validate_wbs_pack.py docs/wbs
+
+  collision:
+    name: 工作包撞号检查
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 与目标分支、其他分支、未合并请求比对
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          # 脚本查不到未合并请求时只提示不失败，这里先确认能查到，查不到就失败。
+          gh pr list --state open --limit 1 > /dev/null
+          status=0
+          python3 xsos-wbs-pack/scripts/check_wbs_id_collision.py docs/wbs --base "origin/$BASE" --check-open-prs --exclude-pr "$PR" || status=1
+          # 没开合并请求的分支：本次新增的编号在别的分支上被标题不同的包用了，即撞号。
+          rows() { git show "$1:docs/wbs/02-wbs.md" 2>/dev/null | sed -nE 's/^\| (WP-[A-Z]+-[0-9]+) \| ([^|]*)\|.*/\1\t\2/p'; }
+          rows HEAD > "$RUNNER_TEMP/mine"
+          rows "origin/$BASE" | cut -f1 > "$RUNNER_TEMP/base_ids"
+          added=$(cut -f1 "$RUNNER_TEMP/mine" | grep -vxFf "$RUNNER_TEMP/base_ids" || true)
+          for ref in $(git for-each-ref --format='%(refname:short)' refs/remotes/origin); do
+            case "$ref" in origin|origin/HEAD|"origin/$BASE"|"origin/$HEAD_REF") continue ;; esac
+            for id in $added; do
+              ours=$(awk -F'\t' -v id="$id" '$1==id{print $2}' "$RUNNER_TEMP/mine")
+              theirs=$(rows "$ref" | awk -F'\t' -v id="$id" '$1==id{print $2}')
+              if [ -n "$theirs" ] && [ "$theirs" != "$ours" ]; then
+                echo "WBS 撞号检查失败：$id 在分支 ${ref#origin/} 上已是另一个包（$theirs）" >&2
+                status=1
+              fi
+            done
+          done
+          [ $status -eq 0 ] && echo "其他分支比对通过（新增 wp_id：${added:-无}）"
+          exit $status
+
+  commits:
+    # docs/wbs/commit-check.enabled 存在：改了豁免路径（docs/wbs/package-exempt-paths.txt）以外文件的提交必须点名本仓库的包。
+    name: 提交包号检查
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: check_commit_packages.py
+        env:
+          BASE: ${{ github.base_ref }}
+        run: python3 xsos-wbs-pack/scripts/check_commit_packages.py "origin/$BASE..HEAD" --pack docs/wbs
+
+  registered:
+    # 代码提交点名的包必须已在目标分支立包（状态不是 proposed/cancelled）且已占号 refs/xsos/wp/<包号>；立包与代码不得在同一个 PR。
+    name: 包已立项检查
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: check_package_registered.py
+        env:
+          BASE: ${{ github.base_ref }}
+        run: python3 xsos-wbs-pack/scripts/check_package_registered.py "origin/$BASE..HEAD" docs/wbs --check-refs
+
+  single:
+    # 一个代码 PR 只关联一个本仓库包，PR 标题必须写该包号；纯文档 PR 不查。
+    name: 一包一事检查
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: check_pr_single_package.py
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BASE: ${{ github.base_ref }}
+          PR_HEAD: ${{ github.head_ref }}
+        run: python3 xsos-wbs-pack/scripts/check_pr_single_package.py "origin/$PR_BASE..HEAD" docs/wbs
