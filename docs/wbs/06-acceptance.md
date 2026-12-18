@@ -32,8 +32,8 @@ Verification:
 - 第一次登记只记版本（回归例子三）：没有上次登记时包清单为空、只记版本，不再按 02-wbs 全部算；上次登记的版本不在这次历史里时仍只记版本。（测试：test_regression_first_record_version_only、test_rollback_records_version_only）
 - --deployed-at 接受带时区的时间并换成 UTC 写进登记；非流水线运行（没有 GITHUB_ACTIONS 环境变量）不传则退出 1 并提示必填；流水线里不传则取运行时刻并打印提示；晚于当前时间 5 分钟以上退出 1。（测试：test_deployed_at_converted_to_utc、test_deployed_at_required_when_manual、test_deployed_at_defaults_in_ci、test_deployed_at_future_rejected）
 - 仓库名统一为 GitHub 仓库名：经仓库名对照表把别名（xsos_admin、本机目录名等）换成标准名（xsos-admin）再写两边；对照表查不到时按 git 远端的 GitHub 仓库名，仍得不到则退出 1。（测试：test_repo_alias_normalized、test_repo_name_from_git_remote、test_repo_name_unresolved_fails）
-- 双写：配了 WBS 中心地址与钥匙时同一份登记同时写需求讨论与 WBS 中心；任一边失败都只告警、另一边照写，加 --strict 才退出非 0；没配 WBS 中心的环境变量时只写需求讨论并提示一行。（测试：test_dual_write_both_called、test_one_side_failure_warns_other_still_written、test_strict_fails_on_either_side、test_wbs_center_unconfigured_notice）
-- --dry-run 两边都只打印要写的内容，不发任何请求，不需要密钥。（测试：test_dry_run_sends_nothing_both_sides）
+- 双写：2026-12-18 移到 WP-REL-002（见 AC-REL-002），本包不验收。
+- --dry-run 不发任何请求，不需要密钥。（测试：test_dry_run_does_not_post）
 - 钥匙只从环境变量读取，不出现在输出、告警和错误信息里；测试不联网。（测试：test_keys_never_printed、test_tests_offline）
 
 English:
@@ -43,11 +43,56 @@ English:
 - A first registration records only the version; a rollback also records only the version.
 - `--deployed-at` is converted to UTC; it is required for manual runs, defaults to now with a notice in CI, and a time more than five minutes ahead exits 1.
 - Repository names are normalized to the GitHub repository name through the name table, falling back to the git remote.
-- Dual write sends one registration to both the discussion service and the WBS center; one side failing warns and the other is still written; `--strict` fails on either; without WBS center settings only the discussion service is written, with a notice.
-- `--dry-run` prints for both sides and sends nothing.
+- Dual write moved to WP-REL-002 on 2026-12-18.
+- `--dry-run` sends nothing and needs no key.
 - Keys are read from the environment only and never printed; tests run offline.
 
 Verification:
 
 - python3 -m unittest discover -s xsos-package-plan/tests -v（本仓库，CI「Skill scripts」）中以上各测试名。
-- 人工：xsos-package-plan/SKILL.md「发布登记」一节同步写明新规则、新参数、新环境变量与三条回归说明，对照检查；双写依赖 xsos-wbs WP-FS-003 的写接口，联调前用假服务器验证。
+- 人工：xsos-package-plan/SKILL.md「发布登记」一节同步写明新规则、新参数、新环境变量与三条回归说明，对照检查；双写见 AC-REL-002。
+
+## AC-REL-002 发布登记双写 WBS 中心
+
+中文：
+
+- 两边都写：配了钥匙时，同一次登记先写需求讨论、再写 WBS 中心，两边的版本、包清单、上线时间一致；WBS 中心收到 deployed_at_ms（毫秒）与 GitHub 标准仓库名，带 Bearer 钥匙。（测试：test_dual_write_both_sides_same_record）
+- WBS 中心失败不挡旧台账：WBS 中心连不上、返回 401、422 时，需求讨论照常登记成功，退出码 0，标准错误有「WBS 中心双写失败（不影响发布与需求讨论登记）」与状态码，422 时列出未立包的包号；加 --strict 退出码仍为 0。（测试：test_wbs_unreachable_legacy_still_recorded、test_wbs_401_legacy_still_recorded、test_wbs_422_lists_unknown_packages、test_strict_ignores_wbs_failure）
+- 需求讨论失败照旧：需求讨论返回 5xx 时退出码 0、加 --strict 退出码 1，WBS 中心仍被写入。（测试：test_legacy_failure_rules_unchanged）
+- 没配钥匙只写旧台账：没有 XSOS_WBS_KEY 也没有钥匙文件时不请求 WBS 中心，提示一行；钥匙文件权限宽于 600 时不读并提示。（测试：test_wbs_key_missing_notice、test_wbs_key_file_used、test_wbs_key_file_loose_permission_ignored）
+- 幂等：需求讨论最近一条就是本版本时，WBS 中心收到那一条的包清单与上线时间；WBS 中心返回 200 existing 算成功。（测试：test_rerun_same_version_replays_recorded_body）
+- 仓库名：--repo xsos_admin 时 WBS 中心收到 xsos-admin，需求讨论仍收到 xsos_admin。（测试：test_wbs_repo_name_canonical）
+- 本机记录与钥匙：每次追加一行 JSON，含两边结果，文件权限 600；标准输出 JSON 有 wbsCenter 字段；钥匙不出现在标准输出、标准错误、本机记录里。（测试：test_dual_write_log_line、test_keys_never_printed）
+- --dry-run 两边都不发写请求，输出含 WBS 中心请求体。（测试：test_dry_run_sends_nothing_both_sides）
+
+English:
+
+- One registration is written to the discussion service first and then to the WBS center with the same version, packages and deployment time (milliseconds), using the canonical GitHub repository name and a Bearer key.
+- WBS center failures (unreachable, 401, 422) never block the legacy registration and never change the exit code, even with `--strict`; 422 lists the unknown packages.
+- Legacy failure handling is unchanged; the WBS center is still written.
+- Without a WBS key (environment or a 600 key file) only the legacy ledger is written, with a one-line notice.
+- Re-running the same version replays the recorded body; an idempotent 200 counts as success.
+- Each run appends one JSON line with both outcomes to a 600 local log without keys.
+- `--dry-run` sends no write request to either side.
+- Keys never appear in output or logs.
+
+Verification:
+
+- python3 -m unittest discover -s xsos-package-plan/tests -v（CI「Skill scripts」）中以上各测试名；测试用本地假服务器，不联网。
+- 人工：对 WBS 中心测试站做一次只读健康检查（/wbs-center/healthz 200；不带钥匙 POST 401），不登记任何发布。
+
+## AC-REL-003 发布登记只写 WBS 中心
+
+中文：
+
+- 脚本不再请求需求讨论：登记与「上次版本」都只走 WBS 中心，代码里不再出现 XSOS_RELEASE_KEY、XSOS_DISCUSSION_URL。（测试：test_no_legacy_requests）
+- WBS 中心失败按原规则：告警、退出 0，--strict 退出 1。（测试：test_wbs_failure_rules）
+- 上次版本从 WBS 中心读，算差与回滚判断与原先一致。（测试：test_previous_version_from_wbs_center）
+
+English:
+
+- The recorder no longer calls the discussion service; failures follow the old rules; the previous version comes from the WBS center.
+
+Verification:
+
+- python3 -m unittest discover -s xsos-package-plan/tests -v 中以上各测试名。
