@@ -81,3 +81,9 @@ XSOS_RELEASE_KEY=*** python3 scripts/record_release.py --repo-dir . --env test -
 - 按提交里的 `Work-Package: WP-…` 尾注、`feat(WP-…)` / `release(WP-…,WP-…)` 标题，以及 `Merge pull request #N from owner/feature/WP-…` 合并标题里分支名带的包号（`release/WP-BE-348-349-…` 这种压缩写法算 348 和 349），算出这次比上次多发出去的包，登记到需求讨论 `POST /releases`。正文里顺手提到的包号不算；分支名不带 `WP-` 前缀的（如 `release/1120-label-337-338`）也不猜。
 - 第一次登记按这个版本 02-wbs 里已有的包算；上次登记的版本不在这次历史里（回滚）就只登记版本。
 - **登记失败只告警，不让发布失败**；只说明「发到哪了」，不改 02-wbs status、不判 done（done 仍按上生产时的基线比对）。
+- **双写 WBS 中心（WP-REL-002，迁移期）**：需求讨论写完后，同一份登记（版本、包清单、上线时间）再写 WBS 中心 `POST /ledger/releases`，仓库名换成 GitHub 标准名（`xsos_admin` → `xsos-admin`）。
+  - 地址 `XSOS_WBS_URL`，缺省是 WBS 中心测试站（还没上生产）。钥匙每个仓库一把：先读 `XSOS_WBS_KEY`（CI 用仓库机密），没有再读本机 `~/.xsos/wbs-center/<仓库标准名>.key`（必须 600，`XSOS_WBS_KEY_FILE` 可改路径）；都没有就只写需求讨论，提示一行。
+  - WBS 中心任何失败（连不上、401、422 未立包、409 等）都以 `::warning::WBS 中心双写失败（不影响发布与需求讨论登记）` 告警，**不挡需求讨论、不改退出码**；`--strict` 只管需求讨论。空包清单（回滚）WBS 中心暂不收，只提示。
+  - 同一版本重跑时沿用需求讨论已登记的包清单与上线时间，WBS 中心幂等重放。
+  - 每次结果追加一行到 `~/.xsos/wbs-center/dual-write.jsonl`（`XSOS_DUAL_WRITE_LOG`，600，不含钥匙）；GitHub Actions 里另写进步骤摘要。两边每天由 WBS 中心比对（xsos-wbs WP-FS-004）。
+  - 退出码：0 发布照常；1 加了 `--strict` 且需求讨论登记失败；2 参数错。
