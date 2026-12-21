@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 2026-12-21 — WP-QA-001 转 done
+
+- 实现 #35 已合入 main（8e3daff2），各仓库 CI 取 main 的 check_commit_packages.py，规则 3 当即生效。门户 WP-QA-171（#499）、xsos-admin WP-QA-010（#887）已打开 commit-check.enabled，连同原已开启的 xsos-apps、xsos-wbs、本仓库，来源是 BUG 的包，代码提交缺 Bug-Fix 尾注即被拦。纯 CI 规则类包，合入 main 即 done。
+
 ## 2026-12-21 — WP-REL-001 范围按实现确认（review）
 
 - 来源：内部：2026-12-21 产品负责人确认：应用名只写 WBS 中心，需求讨论旧台账不带（旧台账要退役，不为它改接口）。
