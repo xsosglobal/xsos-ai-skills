@@ -29,6 +29,7 @@ Verification:
 
 - 计入条件：一个包算「这次上线」，须同时满足版本区间内有带它包号的提交（Work-Package 尾注、标题括号、合并标题的分支名，沿用现有识别），且这些提交里至少有一个改了 docs/wbs 以外的文件，只改 docs/wbs 的立包提交、状态提交不算；回归例子一：区间内一个提交带 BE-063 且改了代码，另有若干提交只立了 BE-058～062、FE-012～014 的包，登记的包清单只有 BE-063。（测试：test_counts_package_with_non_docs_wbs_change、test_setup_commit_only_not_counted、test_status_commit_only_not_counted、test_regression_registry_only_shipped_package_counted）
 - 多应用按应用算（回归例子二）：多应用仓库里区间内同时有偏差单、图库、知识库三个应用目录下的提交与一个未开始的包，用 --app 偏差单应用时包清单只含改了该应用目录文件的包，登记带应用名；--app 指向不存在的 apps/<应用名>/ 时退出 1 并说明。（测试：test_regression_multi_app_counts_only_own_app、test_app_name_in_payload、test_unknown_app_fails）
+- 双写带应用名（2026-12-21 补）：多应用仓库带 --app 时，写 WBS 中心的请求体同样带 app（与需求讨论登记一致）；单应用仓库请求体不带 app；多应用仓库不带 --app 时退出 1，需求讨论与 WBS 中心都不写。（测试：test_wbs_payload_carries_app、test_wbs_payload_single_app_has_no_app、test_multi_app_without_app_fails）
 - 第一次登记只记版本（回归例子三）：没有上次登记时包清单为空、只记版本，不再按 02-wbs 全部算；上次登记的版本不在这次历史里时仍只记版本。（测试：test_regression_first_record_version_only、test_rollback_records_version_only）
 - --deployed-at 接受带时区的时间并换成 UTC 写进登记；非流水线运行（没有 GITHUB_ACTIONS 环境变量）不传则退出 1 并提示必填；流水线里不传则取运行时刻并打印提示；晚于当前时间 5 分钟以上退出 1。（测试：test_deployed_at_converted_to_utc、test_deployed_at_required_when_manual、test_deployed_at_defaults_in_ci、test_deployed_at_future_rejected）
 - 仓库名统一为 GitHub 仓库名：经仓库名对照表把别名（xsos_admin、本机目录名等）换成标准名（xsos-admin）再写两边；对照表查不到时按 git 远端的 GitHub 仓库名，仍得不到则退出 1。（测试：test_repo_alias_normalized、test_repo_name_from_git_remote、test_repo_name_unresolved_fails）
@@ -40,6 +41,7 @@ English:
 
 - A package counts for a release only if the range has commits naming it and at least one touches files outside docs/wbs; regression one registers only BE-063 when the other packages were merely registered.
 - For a multi-app repository, `--app` counts only commits touching apps/<app>/ and the payload carries the app name; an unknown app exits 1.
+- The WBS center dual-write payload carries the same app for multi-app repositories and none for single-app ones; a multi-app repository without `--app` exits 1 and writes nothing.
 - A first registration records only the version; a rollback also records only the version.
 - `--deployed-at` is converted to UTC; it is required for manual runs, defaults to now with a notice in CI, and a time more than five minutes ahead exits 1.
 - Repository names are normalized to the GitHub repository name through the name table, falling back to the git remote.
