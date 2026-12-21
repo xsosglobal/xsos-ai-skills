@@ -79,6 +79,63 @@ class RuleTest(unittest.TestCase):
         problems = check.commit_problems(msg, CODE, KNOWN)
         self.assertTrue(any("Work-Package 尾注的包号不在" in p for p in problems))
 
+REQ = (
+    "# 需求\n\n## WP-BE-001 一\n\n- 来源：BUG-504831A9907E\n- 提出人：质量部\n\n"
+    "## WP-FE-002 二\n\n- 来源：内部：产品负责人定\n"
+)
+SOURCES = check.bug_sources(REQ, WBS)
+FIX = "fix(WP-BE-001): 修\n\nBug-Fix: BUG-504831A9907E\nWork-Package: WP-BE-001\n"
+
+
+class BugSourceRuleTest(unittest.TestCase):
+    """WP-QA-001：来源是 BUG 的包，代码提交必须带列全的 Bug-Fix 与对应 Work-Package 尾注。"""
+
+    def problems(self, message, paths=CODE, sources=SOURCES):
+        return check.commit_problems(message, paths, KNOWN, sources=sources)
+
+    def test_bug_sourced_package_requires_trailer(self):
+        problems = self.problems("fix(WP-BE-001): 修")
+        self.assertEqual(len(problems), 1)
+        self.assertIn("WP-BE-001 的来源是 BUG-504831A9907E", problems[0])
+        self.assertIn("Bug-Fix: BUG-504831A9907E 和 Work-Package: WP-BE-001", problems[0])
+        self.assertEqual(self.problems(FIX), [])
+
+    def test_bug_trailer_must_list_all_sources(self):
+        sources = {"WP-BE-001": ["BUG-504831A9907E", "BUG-FCC1FFA0F90E"]}
+        problems = self.problems(FIX, sources=sources)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("缺 Bug-Fix 尾注里的 BUG-FCC1FFA0F90E", problems[0])
+        both = FIX.replace("Bug-Fix: BUG-504831A9907E", "Bug-Fix: BUG-504831A9907E, BUG-FCC1FFA0F90E")
+        self.assertEqual(self.problems(both, sources=sources), [])
+
+    def test_bug_trailer_needs_matching_work_package(self):
+        message = "fix(WP-BE-001): 修\n\nBug-Fix: BUG-504831A9907E\nWork-Package: WP-FE-002\n"
+        problems = self.problems(message)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("缺 Work-Package: WP-BE-001 尾注", problems[0])
+
+    def test_non_bug_or_docs_only_commits_unaffected(self):
+        self.assertEqual(self.problems("feat(WP-FE-002): 内部来源"), [])
+        self.assertEqual(self.problems("docs(WP-BE-001): 立包", paths=DOCS), [])
+        self.assertEqual(self.problems("fix(WP-BE-001): 修", sources={}), [])
+        # 正文里顺带提到修 BUG 的包，标题与尾注点名的是别的包：不要求那个 BUG 的尾注。
+        self.assertEqual(self.problems("feat(WP-FE-002): 前端\n\n沿用 WP-BE-001 的接口"), [])
+
+    def test_source_lookup_order(self):
+        wbs = WBS.replace("| WP-BE-001 | 一 | backend |", "| WP-BE-001 | 一，来源：BUG-AAAAAAAAAAAA。另见 BUG-BBBBBBBBBBBB | backend |")
+        wbs = wbs.replace("| WP-FE-002 | 二 | frontend |", "| WP-FE-002 | 来源：BUG-CCCCCCCCCCCC | frontend |")
+        # 01 有小节时只看小节：WP-BE-001 取 01 的编号，WP-FE-002 小节写内部来源，不回落到 02。
+        self.assertEqual(check.bug_sources(REQ, wbs), {"WP-BE-001": ["BUG-504831A9907E"]})
+        # 01 没有小节时读 02 该行「来源：」到第一个句号。
+        self.assertEqual(check.bug_sources("", wbs), {"WP-BE-001": ["BUG-AAAAAAAAAAAA"], "WP-FE-002": ["BUG-CCCCCCCCCCCC"]})
+        # 来源是「内部」、背景里顺带提到 BUG 编号；或 BUG 编号在第一个句号之后：都不算。
+        internal = "## WP-BE-001 一\n\n- 来源：内部：产品负责人定（起因 BUG-504831A9907E 漏尾注）。\n"
+        self.assertEqual(check.bug_sources(internal, WBS), {})
+        later = "## WP-BE-001 一\n\n- 来源：会议纪要。另见 BUG-504831A9907E\n"
+        self.assertEqual(check.bug_sources(later, WBS), {})
+        # 两处都没有来源行：不要求尾注。
+        self.assertEqual(check.bug_sources("", WBS), {})
+
 
 class EndToEndTest(unittest.TestCase):
     def setUp(self):
@@ -160,6 +217,26 @@ class EndToEndTest(unittest.TestCase):
         self.write("docs/wbs/commit-check.enabled", "")
         result = subprocess.run([sys.executable, str(SCRIPT), f"base..{tip}", "--pack", str(self.repo / "docs/wbs")], cwd=self.repo, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+
+    def test_rule3_respects_enable_file(self):
+        self.write("docs/wbs/01-requirements.md", REQ)
+        self.commit("docs(WP-BE-001): 立包")
+        self.commit("fix(WP-BE-001): 没带尾注", "internal/e.go")
+        warned = self.run_script()
+        self.assertEqual(warned.returncode, 0)
+        self.assertIn("BUG-504831A9907E", warned.stdout)
+        self.write("docs/wbs/commit-check.enabled", "")
+        self.commit("docs: 开启提交包号检查")
+        blocked = self.run_script()
+        self.assertEqual(blocked.returncode, 1)
+        self.assertIn("Bug-Fix: BUG-504831A9907E 和 Work-Package: WP-BE-001", blocked.stderr)
+        self.git("reset", "-q", "--hard", "base")
+        self.write("docs/wbs/01-requirements.md", REQ)
+        self.write("docs/wbs/commit-check.enabled", "")
+        self.commit("docs(WP-BE-001): 立包")
+        self.commit(FIX, "internal/e.go")
+        self.assertEqual(self.run_script().returncode, 0)
 
 
 if __name__ == "__main__":
