@@ -1,5 +1,20 @@
 # Acceptance
 
+## AC-QA-001 修 BUG 的包，代码提交必须带 Bug-Fix 尾注
+
+中文：
+
+- 包的来源有 BUG 编号、提交改了代码却没有 Bug-Fix 尾注：报错，写明包号和应补的「Bug-Fix: BUG-…」「Work-Package: WP-…」原文。（测试：test_bug_sourced_package_requires_trailer）
+- 来源有两个 BUG 编号、尾注只写了一个：报错并列出缺的编号；两个都写则通过。（测试：test_bug_trailer_must_list_all_sources）
+- 有 Bug-Fix 尾注但缺点名该包的 Work-Package 尾注：报错。（测试：test_bug_trailer_needs_matching_work_package）
+- 来源是「内部」或其他非 BUG 来源的包、只改豁免路径（立包、改状态）的提交：不要求尾注。（测试：test_non_bug_or_docs_only_commits_unaffected）
+- 来源优先读 01-requirements.md 小节，没有小节时读 02-wbs.md 该行；两处都没有来源行不报错。（测试：test_source_lookup_order）
+- 没有 commit-check.enabled 时以上问题只警告、退出码 0；有则退出码 1。反证：去掉规则 3 后前三条测试失败。（测试：test_rule3_respects_enable_file）
+
+English:
+
+- Code commits naming a package whose source lists BUG ids must carry Bug-Fix trailers listing all of them plus a matching Work-Package trailer; non-bug packages and docs-only commits are unaffected; blocking follows commit-check.enabled.
+
 ## AC-OPS-001 xsos-ai-skills 工作包打底
 
 中文：
