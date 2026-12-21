@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 2026-12-21 — WP-REL-004 立包（todo）
+
+- 来源：内部：产品负责人 2026-12-21 弹框定。登记脚本双写 WBS 中心的缺省地址由测试站改为生产（xsos-wbs WP-OPS-004 第二部分的前置），XSOS_WBS_URL 仍可覆盖；合并即切换，须在各仓库生产钥匙放好之后于切换窗口合并。只改 docs/wbs。
+
 ## 2026-12-21 — WP-QA-001 转 done
 
 - 实现 #35 已合入 main（8e3daff2），各仓库 CI 取 main 的 check_commit_packages.py，规则 3 当即生效。门户 WP-QA-171（#499）、xsos-admin WP-QA-010（#887）已打开 commit-check.enabled，连同原已开启的 xsos-apps、xsos-wbs、本仓库，来源是 BUG 的包，代码提交缺 Bug-Fix 尾注即被拦。纯 CI 规则类包，合入 main 即 done。
