@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 2026-12-21 — WP-REL-001 范围按实现确认（review）
+
+- 来源：内部：2026-12-21 产品负责人确认：应用名只写 WBS 中心，需求讨论旧台账不带（旧台账要退役，不为它改接口）。
+- 01/02/06 中「两边都带 app」改为「WBS 中心带 app；需求讨论接口不收 app，旧台账不带，每日比对按快照归应用」；写明「流水线」认定范围：GITHUB_ACTIONS=true、XSOS_RELEASE_PIPELINE=1、父进程是门户 scripts/record_release.sh 或玄枢 scripts/record-release.sh；写明已知局限：需求讨论不分应用，带 --app 时「上次」取最近一条不同版本的登记，两个应用交替发布时中间只发了另一个应用的那段会少算（只少不多），WP-REL-003 改从 WBS 中心按应用读上次后消除。
+- 只改 docs/wbs，没有代码。
+
 ## 2026-12-21 — WP-REL-001 实现：发布登记脚本改计入规则（review）
 
 - record_release.py：带包号的提交要改了 docs/wbs 以外的文件才算上线，纯立包、改状态提交不算；多应用仓库（仓库名表 multiApp，现为 xsos-apps）必须带 --app，只算 apps/<应用>/ 下的改动，WBS 中心请求体带 app，不带 --app 退出 1、两边都不写；--deployed-at 带时区换 UTC，手动登记必填，流水线（GitHub Actions、XSOS_RELEASE_PIPELINE=1、门户与玄枢发布脚本）不传取运行时刻并提示，晚于当前 5 分钟以上退出 1；第一次登记只记版本；仓库名经仓库名表换成 GitHub 名、查不到按 git 远端、仍得不到退出 1，两边都用标准名。
