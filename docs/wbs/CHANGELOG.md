@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 2026-12-21 — WP-REL-001 改范围：双写写 WBS 中心同样带 app（todo）
+
+- 来源：内部：产品负责人 2026-12-21 定。WBS 中心测试站每日双写比对（xsos-wbs WP-FS-004、WP-OPS-003）发现：record_release.py 写 WBS 中心不带 app，多应用仓库 xsos-apps 必然 400。
+- 范围②补「需求讨论与 WBS 中心两边都带 app」「多应用仓库不带 --app 退出 1」；不做项「不做双写」改为「不改双写的失败处理、钥匙读取与本机双写记录（WP-REL-002）」；AC-REL-001 加 3 个测试名。
+- 只改 docs/wbs，没有代码。
+
 ## 2026-12-18 — WP-REL-002 实现：发布登记双写 WBS 中心（review）
 
 - record_release.py：写完需求讨论后同一份登记写 WBS 中心 POST /ledger/releases（仓库标准名、deployed_at_ms）；WBS 中心任何失败只告警、不挡旧台账、不改退出码；钥匙从 XSOS_WBS_KEY 或本机 600 文件读；同一版本重跑沿用已登记内容；每次一行本机记录（dual-write.jsonl）与 Actions 步骤摘要。
