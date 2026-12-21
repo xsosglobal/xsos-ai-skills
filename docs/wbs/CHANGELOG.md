@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 2026-12-21 — WP-REL-005 立包：发布登记写 WBS 中心前先推本次提交的 docs/wbs 快照（todo）
+
+- 来源：内部：产品负责人 2026-12-21 弹框定。xsos-admin 测试站发布 e961e82 写 WBS 中心 422（WP-QA-010 还没进快照），快照靠宿主机补齐最多晚 15 分钟。
+- 取号：本仓库 02-wbs、各远端分支、开着的 PR（#38/#39 为 WP-REL-004）与 refs/xsos/wp 中 REL 已用到 004，取 WP-REL-005，已推 refs/xsos/wp/WP-REL-005 占号。本次只立包，不写代码。
+
 ## 2026-12-21 — WP-QA-001 转 done
 
 - 实现 #35 已合入 main（8e3daff2），各仓库 CI 取 main 的 check_commit_packages.py，规则 3 当即生效。门户 WP-QA-171（#499）、xsos-admin WP-QA-010（#887）已打开 commit-check.enabled，连同原已开启的 xsos-apps、xsos-wbs、本仓库，来源是 BUG 的包，代码提交缺 Bug-Fix 尾注即被拦。纯 CI 规则类包，合入 main 即 done。
