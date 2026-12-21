@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 2026-12-21 — WP-REL-005 实现：写 WBS 中心发布前先推本次提交的 docs/wbs 快照（review）
+
+- record_release.py：需求讨论写完后，先用同一把钥匙推 POST /ledger/snapshots，再写 POST /ledger/releases。提交是 origin/develop 或 origin/main 的头时推它；在分支上但落后时推分支头；不在这两个分支上跳过并提示。files 取该提交 docs/wbs 下全部 .md（与宿主机快照补齐一致），validation 为 validate_wbs_pack.py 实际结果，不带 app。推快照任何失败只告警，照样写发布、不改退出码；200 existing 算成功。结果进标准输出 wbsSnapshot、本机记录与步骤摘要。
+- 测试 SnapshotFirstTest 11 条（假服务器照真实规则：包号不在任何快照里 422）；反证两项：去掉先推快照，test_new_package_registered_right_away 等变红；非 develop/main 提交仍推，test_snapshot_skipped_off_develop_main 变红。SKILL.md 发布登记一节同步。不推任何真实快照、不登记任何真实发布。
+
 ## 2026-12-21 — WP-REL-005 立包：发布登记写 WBS 中心前先推本次提交的 docs/wbs 快照（todo）
 
 - 来源：内部：产品负责人 2026-12-21 弹框定。xsos-admin 测试站发布 e961e82 写 WBS 中心 422（WP-QA-010 还没进快照），快照靠宿主机补齐最多晚 15 分钟。

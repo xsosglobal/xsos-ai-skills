@@ -97,3 +97,8 @@ python3 scripts/record_release.py --repo-dir ~/work/gitee/xsos-apps --app deviat
   - 同一版本重跑时沿用需求讨论已登记的包清单与上线时间，WBS 中心幂等重放。
   - 每次结果追加一行到 `~/.xsos/wbs-center/dual-write.jsonl`（`XSOS_DUAL_WRITE_LOG`，600，不含钥匙）；GitHub Actions 里另写进步骤摘要。两边每天由 WBS 中心比对（xsos-wbs WP-FS-004）。
   - 多应用仓库的请求体带 `app`，单应用仓库不带。
+- **先推快照再写发布（WP-REL-005）**：写 WBS 中心发布之前，用同一把钥匙把本次发布提交的 docs/wbs 推成快照 `POST /ledger/snapshots`，刚立的包马上发布也不会被 422「还没在快照里立包」（以前要等宿主机补齐，最多晚 15 分钟）。
+  - 只在提交位于本机 `origin/develop` 或 `origin/main` 上时推（WBS 中心只收这两个分支，develop 优先）；不在时跳过并提示一行，照常写发布。只看本机远端跟踪分支，不 fetch。
+  - 提交在分支上但不是分支头（回退、发布期间又合了提交）时，推分支头的快照，不把 WBS 中心「最近快照」倒回旧提交。
+  - files 为该提交 docs/wbs 下全部 `.md`（含子目录），与宿主机快照补齐同一取法，同一提交两边互为幂等；`validation` 如实写 `xsos-wbs-pack/scripts/validate_wbs_pack.py` 对该提交整仓文件的结果（passed / failed），校验器跑不起来就不带；不带 `app`（xsos-apps 快照整仓）。
+  - 201 新快照、200 已有都算成功；任何失败以 `::warning::WBS 中心推快照失败（不影响发布与需求讨论登记）` 告警，照样写发布，不改退出码。结果写进标准输出 JSON 的 `wbsSnapshot`、本机记录与 Actions 步骤摘要；`--dry-run` 不推，只打印将推的分支、提交与文件数。
