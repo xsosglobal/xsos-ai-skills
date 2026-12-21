@@ -113,3 +113,28 @@ English:
 Verification:
 
 - python3 -m unittest discover -s xsos-package-plan/tests -v 中以上各测试名。
+
+## AC-REL-005 发布登记写 WBS 中心前先推快照
+
+中文：
+
+- 新立包立即登记（回归 e961e82 / WP-QA-010）：假 WBS 中心照真实规则（包号不在任何快照里 422），本次提交在 origin/develop 上且刚立了新包时，脚本先推快照、再写发布，发布 201；两次请求用同一把钥匙，快照在前。反证：去掉先推快照，本测试变红（422）。（测试：test_new_package_registered_right_away）
+- 请求体：POST /ledger/snapshots 只含 repo（GitHub 标准名）、branch、commit（40 位）、files（该提交 docs/wbs 下全部 .md，含子目录，路径带 docs/wbs/ 前缀）、validation；validation 是 validate_wbs_pack.py 的实际结果，校验通过为 passed、不通过为 failed。（测试：test_snapshot_body_matches_contract、test_snapshot_validation_reports_validator_result）
+- 分支：提交在 origin/main（不在 origin/develop）上时 branch 为 main；不在 origin/develop、origin/main 上时不推快照、提示一行、照常写发布。反证：非 develop/main 提交仍推，test_snapshot_skipped_off_develop_main 变红。（测试：test_snapshot_on_main、test_snapshot_skipped_off_develop_main）
+- 不是最新头：本次提交在 origin/develop 上但落后于它（回退）时，推 origin/develop 最新头的快照并提示，不推旧提交。（测试：test_snapshot_uses_branch_tip_when_behind）
+- 失败只告警：快照连不上、401、500 时需求讨论照常登记、发布照常写、退出码 0（加 --strict 也是 0），标准错误有「WBS 中心推快照失败（不影响发布与需求讨论登记）」与状态码。（测试：test_snapshot_failure_only_warns）
+- 幂等：快照返回 200 existing 算成功，不告警。（测试：test_snapshot_existing_is_ok）
+- 多应用仓库：xsos-apps 带 --app 时快照请求体不带 app，files 是整仓 docs/wbs。（测试：test_multi_app_snapshot_whole_repo）
+- 预演、没钥匙与记录：--dry-run 不发快照请求、输出将推的分支与提交；没钥匙不推；本机记录与标准输出带快照结果，钥匙不出现在任何输出与记录里。（测试：test_snapshot_dry_run_and_no_key、test_snapshot_logged_keys_never_printed）
+
+English:
+
+- Before writing the release to the WBS center, the recorder pushes the docs/wbs snapshot of the released commit with the same repository key, so a package registered moments ago no longer gets a 422.
+- The snapshot is pushed only when the commit is on origin/develop or origin/main (develop first); otherwise it is skipped with a notice. When the commit is behind the branch tip, the tip is pushed instead so the latest snapshot never moves backwards.
+- Files are every .md under docs/wbs (recursive), matching the host-side snapshot sync; validation is the real validate_wbs_pack.py result; no app field; 200 existing counts as success.
+- Any snapshot failure only warns and never blocks the legacy registration, the release write or the exit code; `--dry-run` sends nothing; keys are never printed.
+
+Verification:
+
+- python3 -m unittest discover -s xsos-package-plan/tests -v（CI「Skill scripts」）中以上各测试名；测试用本地假服务器，不联网。
+- 人工：对 WBS 中心测试站做一次只读健康检查，不推任何快照、不登记任何发布。
