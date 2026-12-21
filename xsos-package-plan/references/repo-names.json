@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "note": "仓库中文名表：只用于显示与称呼，不改仓库真实名字。键是 GitHub 仓库名；aliases 是本机目录名等别名。改叫法直接改这里。",
+  "note": "仓库中文名表：只用于显示与称呼，不改仓库真实名字。键是 GitHub 仓库名；aliases 是本机目录名等别名。改叫法直接改这里。multiApp 为 true 的是多应用仓库，发布登记要带 --app。",
   "repos": {
     "xsos-admin": {"name": "业务后端", "about": "老后端：订单、送货、质量、试块等业务接口", "aliases": ["xsos_admin"]},
     "web": {"name": "老前端", "about": "旧版管理界面，只修不加新功能", "aliases": []},
@@ -8,6 +8,7 @@
     "xsos-platform-core": {"name": "平台底座", "about": "平台公共后端：文件、目录、权限等", "aliases": []},
     "xsos-auth-center": {"name": "登录中心", "about": "统一登录、令牌、切公司、视角切换", "aliases": []},
     "xsos-platform-registry": {"name": "模块注册", "about": "平台模块登记与页面目录", "aliases": []},
+    "xsos-apps": {"name": "业务应用", "about": "多个业务应用同一个仓库，一个应用一个目录 apps/<应用>/", "aliases": [], "multiApp": true},
     "xsos-pda": {"name": "手持 PDA", "about": "车间扫码手持端（正被 APP 取代）", "aliases": []},
     "xsos-iot-agent": {"name": "设备代理", "about": "车间打印机与设备接入（原打印代理）", "aliases": ["xsos-print-agent", "iot-agent"]},
     "iot-gateway": {"name": "超声网关", "about": "超声波工作站 PLC 数据网关", "aliases": []},
