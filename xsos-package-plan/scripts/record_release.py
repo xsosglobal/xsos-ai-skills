@@ -34,7 +34,8 @@ POST /ledger/releases。WBS 中心是新账本，双写期间只做核对：它�
 环境变量:
     XSOS_DISCUSSION_URL   需求讨论接口根地址，默认 https://platform.szsyforging.com/api/v1/discussion
     XSOS_RELEASE_KEY      发布登记密钥（Bearer），由产品负责人配置到各仓库 CI secret / 发布机
-    XSOS_WBS_URL          WBS 中心接口根地址，默认测试站（WBS 中心还没上生产）
+    XSOS_WBS_URL          WBS 中心接口根地址，默认生产 https://platform.szsyforging.com/api/v1/discussion/wbs-center
+                          （写测试站时设为 https://platform-test.szsyforging.com/api/v1/discussion/wbs-center）
     XSOS_WBS_KEY          WBS 中心写入钥匙（每个仓库一把）；没有就读 XSOS_WBS_KEY_FILE，
                           默认 ~/.xsos/wbs-center/<仓库标准名>.key（权限必须 600）
     XSOS_DUAL_WRITE_LOG   双写本机记录，默认 ~/.xsos/wbs-center/dual-write.jsonl
@@ -58,8 +59,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import repo_names  # noqa: E402  同目录的仓库名表
 
 DEFAULT_URL = "https://platform.szsyforging.com/api/v1/discussion"
-# WBS 中心还没上生产，双写先写测试站账本（xsos-wbs WP-OPS-001）；上生产后改这里（xsos-wbs WP-OPS-004）。
-DEFAULT_WBS_URL = "https://platform-test.szsyforging.com/api/v1/discussion/wbs-center"
+# 双写目标缺省是 WBS 中心生产账本（xsos-wbs WP-OPS-004 已上生产；WP-REL-004 改）；要写测试站时设 XSOS_WBS_URL。
+DEFAULT_WBS_URL = "https://platform.szsyforging.com/api/v1/discussion/wbs-center"
 WBS_TIMEOUT = 10
 WBS_DIR = Path.home() / ".xsos" / "wbs-center"
 WBS_FAIL = "::warning::WBS 中心双写失败（不影响发布与需求讨论登记）"

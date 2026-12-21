@@ -92,7 +92,7 @@ python3 scripts/record_release.py --repo-dir ~/work/gitee/xsos-apps --app deviat
 - 三条回归（2026-12-17 补登台账时暴露）：注册中心 54ecb59 区间里只有 BE-063 改了代码，只登 BE-063；xsos-apps 只发偏差单、首登算出 225 包，现在只记版本且按应用算；立包提交被算成上线，现在不算。测试见 `tests/test_record_release.py` 的 `CountingRulesTest`。
 - **登记失败只告警，不让发布失败**；只说明「发到哪了」，不改 02-wbs status、不判 done（done 仍按上生产时的基线比对）。
 - **双写 WBS 中心（WP-REL-002，迁移期）**：需求讨论写完后，同一份登记（版本、包清单、上线时间）再写 WBS 中心 `POST /ledger/releases`，仓库名用 GitHub 标准名（WP-REL-001 起需求讨论也用标准名）。
-  - 地址 `XSOS_WBS_URL`，缺省是 WBS 中心测试站（还没上生产）。钥匙每个仓库一把：先读 `XSOS_WBS_KEY`（CI 用仓库机密），没有再读本机 `~/.xsos/wbs-center/<仓库标准名>.key`（必须 600，`XSOS_WBS_KEY_FILE` 可改路径）；都没有就只写需求讨论，提示一行。
+  - 地址 `XSOS_WBS_URL`，缺省是 WBS 中心生产 `https://platform.szsyforging.com/api/v1/discussion/wbs-center`（WP-REL-004；要写测试站时设为 `https://platform-test.szsyforging.com/api/v1/discussion/wbs-center`）。钥匙每个仓库一把：先读 `XSOS_WBS_KEY`（CI 用仓库机密），没有再读本机 `~/.xsos/wbs-center/<仓库标准名>.key`（必须 600，`XSOS_WBS_KEY_FILE` 可改路径）；都没有就只写需求讨论，提示一行。
   - WBS 中心任何失败（连不上、401、422 未立包、409 等）都以 `::warning::WBS 中心双写失败（不影响发布与需求讨论登记）` 告警，**不挡需求讨论、不改退出码**；`--strict` 只管需求讨论。空包清单（回滚）WBS 中心暂不收，只提示。
   - 同一版本重跑时沿用需求讨论已登记的包清单与上线时间，WBS 中心幂等重放。
   - 每次结果追加一行到 `~/.xsos/wbs-center/dual-write.jsonl`（`XSOS_DUAL_WRITE_LOG`，600，不含钥匙）；GitHub Actions 里另写进步骤摘要。两边每天由 WBS 中心比对（xsos-wbs WP-FS-004）。

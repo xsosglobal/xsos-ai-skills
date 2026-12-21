@@ -370,6 +370,57 @@ class DualWriteTest(Base):
 WBS_ONLY = {"docs/wbs/02-wbs.md": "立包\n", "docs/wbs/01-requirements.md": "需求\n"}
 
 
+class DefaultWbsUrlTest(unittest.TestCase):
+    """WP-REL-004：双写目标缺省是 WBS 中心生产，XSOS_WBS_URL 可覆盖。只看拼出的地址，不联网。"""
+
+    BODY = {"repo": "xsos-wbs", "environment": "test", "version": "a" * 40, "packages": [], "deployedAt": "2026-12-21T07:00:00Z"}
+
+    def capture(self, env):
+        seen = []
+
+        class Resp:
+            status = 201
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                return b'{"release_id": 1, "existing": false}'
+
+        def fake_urlopen(req, timeout=None):
+            seen.append(req.full_url)
+            return Resp()
+
+        old = record_release.urllib.request.urlopen
+        saved = {k: os.environ.get(k) for k in ("XSOS_WBS_URL", "XSOS_WBS_KEY")}
+        try:
+            record_release.urllib.request.urlopen = fake_urlopen
+            os.environ.pop("XSOS_WBS_URL", None)
+            os.environ.update(env)
+            out = record_release.write_wbs(dict(self.BODY), dry_run=False)
+        finally:
+            record_release.urllib.request.urlopen = old
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+        self.assertEqual(out["status"], "ok", out)
+        return seen
+
+    def test_default_wbs_url_is_production(self):
+        self.assertEqual(record_release.DEFAULT_WBS_URL, "https://platform.szsyforging.com/api/v1/discussion/wbs-center")
+        seen = self.capture({"XSOS_WBS_KEY": "wbsk_test"})
+        self.assertEqual(seen, ["https://platform.szsyforging.com/api/v1/discussion/wbs-center/ledger/releases"])
+
+    def test_wbs_url_override(self):
+        seen = self.capture({"XSOS_WBS_KEY": "wbsk_test", "XSOS_WBS_URL": "https://platform-test.szsyforging.com/api/v1/discussion/wbs-center/"})
+        self.assertEqual(seen, ["https://platform-test.szsyforging.com/api/v1/discussion/wbs-center/ledger/releases"])
+
+
 class CountingRulesTest(Base):
     """WP-REL-001：只算真改动的包、多应用按应用、上线时间、第一次只记版本、仓库名统一。"""
 
