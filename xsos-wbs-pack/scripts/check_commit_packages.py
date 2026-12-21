@@ -14,6 +14,11 @@
      清单无效时无论是否开闸都失败。
   2. 带 `Bug-Fix:` 尾注的提交，尾注值必须是 BUG-<12 位大写十六进制>，并且同时有
      `Work-Package:` 尾注，点名 02-wbs.md 里存在的包号。
+  3. 修 BUG 的包（WP-QA-001）：改了豁免路径以外文件的提交，对标题和 Work-Package 尾注里点名的
+     每个本仓库包读来源（正文顺带提到的包不算）——
+     01-requirements.md 里该包「## WP-XX-NNN」小节的「来源：」行；没有这个小节时读 02-wbs.md
+     该行里的「来源：」。都只取到第一个句号；以「内部」开头的来源顺带提到 BUG 编号不算。来源里有 BUG 编号，提交就必须带 `Bug-Fix:` 尾注并
+     列全这些编号，同时带点名该包的 `Work-Package:` 尾注。来源不是 BUG 的包不受影响。
 
 按仓库开启（与来源门禁一致）：pack 目录里有 `commit-check.enabled` 才阻断（退出码 1）；
 没有只打印警告、退出码 0，方便先接进 CI 看存量再开闸。
@@ -39,10 +44,49 @@ ROW_ID_RE = re.compile(r"^\|\s*(WP-[A-Z]+-\d+)\s*\|", re.M)
 WP_RE = re.compile(r"(?<![A-Z0-9-])WP-[A-Z]+-\d{1,5}(?![0-9])")
 BUG_VALUE_RE = re.compile(r"^BUG-[0-9A-F]{12}$")
 TRAILER_RE = re.compile(r"^(Bug-Fix|Work-Package):\s*(.*)$", re.M)
+BUG_ID_RE = re.compile(r"BUG-[0-9A-F]{12}")
+SOURCE_RE = re.compile(r"来源\s*[:：](.*)")
+SECTION_RE = re.compile(r"^##\s+(WP-[A-Z]+-\d+)(?![0-9])", re.M)
+HEADING_RE = re.compile(r"^##\s", re.M)
 
 
 def known_packages(wbs_text: str) -> set[str]:
     return set(ROW_ID_RE.findall(wbs_text or ""))
+
+
+def source_bugs(source: str) -> list[str]:
+    """「来源：」后面到第一个句号的文字里的 BUG 编号；「内部」来源顺带提到的 BUG 不算。"""
+    segment = re.split(r"[。|]", source, maxsplit=1)[0].strip()
+    if segment.startswith("内部"):
+        return []
+    return list(dict.fromkeys(BUG_ID_RE.findall(segment)))
+
+
+def bug_sources(requirements_text: str, wbs_text: str) -> dict[str, list[str]]:
+    """每个包来源里的 BUG 编号。01-requirements.md 有该包小节就只看小节的「来源：」行；
+    没有小节才看 02-wbs.md 该行「来源：」到第一个句号的文字。没有 BUG 编号的包不出现。"""
+    found: dict[str, list[str]] = {}
+    text = requirements_text or ""
+    for head in SECTION_RE.finditer(text):
+        wp = head.group(1)
+        body = text[head.end():]
+        nxt = HEADING_RE.search(body)
+        if nxt:
+            body = body[:nxt.start()]
+        bugs: list[str] = []
+        for line in body.splitlines():
+            m = SOURCE_RE.search(line)
+            if m:
+                bugs = source_bugs(m.group(1))
+                break
+        found.setdefault(wp, bugs)
+    for line in (wbs_text or "").splitlines():
+        row = ROW_ID_RE.match(line)
+        if not row or row.group(1) in found:
+            continue
+        m = SOURCE_RE.search(line)
+        found[row.group(1)] = source_bugs(m.group(1)) if m else []
+    return {wp: bugs for wp, bugs in found.items() if bugs}
 
 
 def needs_package(paths: list[str], exempt: tuple[str, ...] = DEFAULT_EXEMPT) -> bool:
@@ -50,7 +94,8 @@ def needs_package(paths: list[str], exempt: tuple[str, ...] = DEFAULT_EXEMPT) ->
     return _needs_package(paths, exempt)
 
 
-def commit_problems(message: str, paths: list[str], known: set[str], exempt: tuple[str, ...] = DEFAULT_EXEMPT) -> list[str]:
+def commit_problems(message: str, paths: list[str], known: set[str], exempt: tuple[str, ...] = DEFAULT_EXEMPT,
+                    sources: dict[str, list[str]] | None = None) -> list[str]:
     problems: list[str] = []
     mentioned = list(dict.fromkeys(WP_RE.findall(message)))
     # 提到别的仓库的包号很正常（跨仓库联动），只要求至少点名一个本仓库的包。
@@ -73,6 +118,19 @@ def commit_problems(message: str, paths: list[str], known: set[str], exempt: tup
             problems.append("有 Bug-Fix 尾注就必须同时写 Work-Package: WP-XX-NNN 尾注")
         elif not any(wp in known for wp in wps):
             problems.append(f"Work-Package 尾注的包号不在 02-wbs.md 里：{', '.join(wps)}")
+    if sources and needs_package(paths, exempt):
+        given = {b for v in trailers.get("Bug-Fix", []) for b in re.split(r"[,，、\s]+", v) if b}
+        named = {wp for v in trailers.get("Work-Package", []) for wp in WP_RE.findall(v)}
+        # 只看标题和 Work-Package 尾注点名的包；正文里顺带提到的包不要求尾注。
+        subject = message.splitlines()[0] if message.strip() else ""
+        for wp in dict.fromkeys([*WP_RE.findall(subject), *sorted(named)]):
+            need = sources.get(wp) if wp in known else None
+            if not need:
+                continue
+            missing = [b for b in need if b not in given]
+            if missing or wp not in named:
+                lack = f"缺 Bug-Fix 尾注里的 {'、'.join(missing)}" if missing else f"缺 Work-Package: {wp} 尾注"
+                problems.append(f"{wp} 的来源是 {'、'.join(need)}，{lack}；提交信息末尾要有两行：Bug-Fix: {', '.join(need)} 和 Work-Package: {wp}")
     return problems
 
 
@@ -89,15 +147,16 @@ def wbs_at_tip(repo: Path, wbs: Path, rev_range: str) -> str:
     try:
         return git(repo, "show", f"{tip}:{relative}")
     except subprocess.CalledProcessError:
-        return wbs.read_text(encoding="utf-8")
+        return wbs.read_text(encoding="utf-8") if wbs.exists() else ""
 
 
-def check_range(repo: Path, rev_range: str, known: set[str], exempt: tuple[str, ...] = DEFAULT_EXEMPT) -> list[tuple[str, str, list[str]]]:
+def check_range(repo: Path, rev_range: str, known: set[str], exempt: tuple[str, ...] = DEFAULT_EXEMPT,
+                sources: dict[str, list[str]] | None = None) -> list[tuple[str, str, list[str]]]:
     failures = []
     for sha in git(repo, "rev-list", "--no-merges", "--reverse", rev_range).split():
         paths = [p for p in git(repo, "diff-tree", "--no-commit-id", "--name-only", "-r", "--root", sha).splitlines() if p]
         message = git(repo, "log", "-1", "--format=%B", sha)
-        problems = commit_problems(message, paths, known, exempt)
+        problems = commit_problems(message, paths, known, exempt, sources)
         if problems:
             failures.append((sha[:10], message.splitlines()[0] if message.strip() else "", problems))
     return failures
@@ -118,7 +177,9 @@ def main() -> int:
         repo = Path(git(pack, "rev-parse", "--show-toplevel").strip())
         base_ref = args.range.split("..")[0] if ".." in args.range else None
         exempt = load_exempt_paths(repo, pack, base_ref or None)
-        failures = check_range(repo, args.range, known_packages(wbs_at_tip(repo, wbs, args.range)), exempt)
+        wbs_text = wbs_at_tip(repo, wbs, args.range)
+        sources = bug_sources(wbs_at_tip(repo, pack / "01-requirements.md", args.range), wbs_text)
+        failures = check_range(repo, args.range, known_packages(wbs_text), exempt, sources)
     except subprocess.CalledProcessError as exc:
         print(f"提交包号检查失败：git 执行出错（{(exc.stderr or '').strip()}）；CI 里先 fetch 对比分支", file=sys.stderr)
         return 1
