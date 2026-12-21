@@ -1,5 +1,13 @@
 # Requirements
 
+## WP-QA-001 修 BUG 的包，代码提交必须带 Bug-Fix 尾注（CI 拦截）
+
+- 来源：内部：产品负责人 2026-12-21 定。门户 WP-FE-388 的来源写了 BUG-504831A9907E，WP-FE-389 实际来自 BUG-FCC1FFA0F90E，但两个包的提交都没有 Bug-Fix 尾注，CI 全绿合入，两条反馈都没有关联修复包。
+- 提出人：产品负责人
+- 问题：check_commit_packages.py 只校验「写了 Bug-Fix 尾注时格式对不对」，不校验「来源是 BUG 的包，代码提交有没有写尾注」。规则（delivery-control WP-DOC-003「Bug-Fix 列全」）只靠自觉，没人守。
+- 范围：给检查脚本加规则 3——代码提交点名的本仓库包，若来源里有 BUG 编号，提交必须带 Bug-Fix 尾注并列全这些编号，同时带 Work-Package 尾注。来源先读 01-requirements.md 该包小节的「来源：」行，没有小节再读 02-wbs.md 该行。
+- 生效：各仓库 CI 取本仓库 main 的脚本，合入 main 即对开了 commit-check.enabled 的仓库生效；只检查 PR 范围内的新提交。
+
 ## WP-OPS-001 xsos-ai-skills 工作包打底
 
 - 来源：内部：产品负责人 2026-12-17 决定：xsos-ai-skills 记自己的工作包。

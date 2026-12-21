@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 2026-12-21 — WP-QA-001 立包：修 BUG 的包，代码提交必须带 Bug-Fix 尾注（todo）
+
+- 来源：内部：产品负责人 2026-12-21 定。门户 WP-FE-388（BUG-504831A9907E）与 WP-FE-389（BUG-FCC1FFA0F90E）的提交都没有 Bug-Fix 尾注，CI 未拦，反馈没有关联修复包。
+- 取号：本仓库 02-wbs、各远端分支、开着的 PR 与 refs/xsos/wp 中没有 QA 前缀，取 WP-QA-001，已推 refs/xsos/wp/WP-QA-001 占号。本次只立包，不写代码。
+
 ## 2026-12-21 — WP-REL-001 改范围：双写写 WBS 中心同样带 app（todo）
 
 - 来源：内部：产品负责人 2026-12-21 定。WBS 中心测试站每日双写比对（xsos-wbs WP-FS-004、WP-OPS-003）发现：record_release.py 写 WBS 中心不带 app，多应用仓库 xsos-apps 必然 400。
