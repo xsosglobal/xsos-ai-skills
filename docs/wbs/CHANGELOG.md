@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 2026-12-22 — WP-QA-002 实现：模块变化日志检查（review）
+
+- 新增 xsos-wbs-pack/scripts/check_module_changelog.py：按合并基点到 HEAD 取 PR 改动；docs/ 之外、非 .md、不在 fixtures、__fixtures__、testdata、__snapshots__ 目录里的文件算代码；有代码文件时根目录 CHANGELOG.md 必须新增或修改（删除、只改子目录 CHANGELOG.md 都不算），且新增行里至少一个包号，否则失败并给中文提示；开关 module-changelog-check.enabled 在目标分支或 HEAD 任一处有即拦截，都没有只提示、退出码 0；范围不对、git 出错退出 1。
+- 测试 test_check_module_changelog.py 7 条全过；反证四项：去掉缺日志判定、去掉包号判定、开关只看 HEAD、改成两点 diff，对应测试变红。SKILL.md 资源一节加用法。不改任何仓库的 CI 与开关，各仓库启用另立包。
+
 ## 2026-12-22 — WP-QA-002 立包：模块变化日志检查（todo）
 
 - 来源：内部：产品负责人 2026-12-22 弹框定「每个功能变化都记进所属模块的变化日志」，规则文本见 xsos-delivery-control WP-RULE-020。新增 check_module_changelog.py：PR 改了代码文件却没改根目录 CHANGELOG.md 就失败；开关 module-changelog-check.enabled 逐仓库启用。

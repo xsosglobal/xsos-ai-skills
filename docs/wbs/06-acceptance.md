@@ -16,6 +16,10 @@ English:
 
 - With `<pack>/module-changelog-check.enabled` on the base branch or HEAD, a PR whose merge-base diff touches a code file (outside `docs/`, not `*.md`, not under a fixtures/testdata/snapshots directory) must add or modify the root `CHANGELOG.md` with at least one package id in the added lines; otherwise it fails with a Chinese hint. Without the switch it only reports. Bad ranges and git errors fail.
 
+Verification:
+
+- `xsos-wbs-pack/tests/test_check_module_changelog.py`：test_code_without_root_changelog_fails、test_code_with_root_changelog_passes、test_non_code_paths_exempt、test_changelog_elsewhere_or_deleted_fails、test_changelog_lines_need_package_id、test_switch_controls_blocking、test_merge_base_and_bad_range
+
 ## AC-QA-001 修 BUG 的包，代码提交必须带 Bug-Fix 尾注
 
 中文：
