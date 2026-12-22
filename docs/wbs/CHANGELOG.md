@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 2026-12-22 — WP-QA-002 立包：模块变化日志检查（todo）
+
+- 来源：内部：产品负责人 2026-12-22 弹框定「每个功能变化都记进所属模块的变化日志」，规则文本见 xsos-delivery-control WP-RULE-020。新增 check_module_changelog.py：PR 改了代码文件却没改根目录 CHANGELOG.md 就失败；开关 module-changelog-check.enabled 逐仓库启用。
+- 取号：本仓库 02-wbs、各远端分支、开着的 PR 与 refs/xsos/wp 中 QA 只用到 001，取 WP-QA-002，已推 refs/xsos/wp/WP-QA-002 占号。本次只立包，不写代码。
+
 ## 2026-12-21 — WP-REL-005 实现：写 WBS 中心发布前先推本次提交的 docs/wbs 快照（review）
 
 - record_release.py：需求讨论写完后，先用同一把钥匙推 POST /ledger/snapshots，再写 POST /ledger/releases。提交是 origin/develop 或 origin/main 的头时推它；在分支上但落后时推分支头；不在这两个分支上跳过并提示。files 取该提交 docs/wbs 下全部 .md（与宿主机快照补齐一致），validation 为 validate_wbs_pack.py 实际结果，不带 app。推快照任何失败只告警，照样写发布、不改退出码；200 existing 算成功。结果进标准输出 wbsSnapshot、本机记录与步骤摘要。
