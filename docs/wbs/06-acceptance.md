@@ -1,5 +1,21 @@
 # Acceptance
 
+## AC-QA-002 模块变化日志检查（改了代码必须改根目录 CHANGELOG.md）
+
+中文：
+
+- 开了开关、PR 改了代码文件却没改根目录 CHANGELOG.md：退出码 1，中文提示列出代码文件并写明要在根目录 CHANGELOG.md 补一行「改了什么（包号）」。反证：去掉这条判定后该测试失败。（测试：test_code_without_root_changelog_fails）
+- 改了代码、同一 PR 改了根目录 CHANGELOG.md 且新增行带包号：通过。（测试：test_code_with_root_changelog_passes）
+- 只改 docs/、任意目录的 .md、测试夹具目录（fixtures、__fixtures__、testdata、__snapshots__）的 PR：不要求改 CHANGELOG.md。（测试：test_non_code_paths_exempt）
+- 只改了子目录里的 CHANGELOG.md、或删了根目录 CHANGELOG.md：仍失败。（测试：test_changelog_elsewhere_or_deleted_fails）
+- 根目录 CHANGELOG.md 改了但新增行里没有包号：失败并提示补包号。（测试：test_changelog_lines_need_package_id）
+- 没有开关文件时以上问题只提示、退出码 0；目标分支上有开关、PR 里删掉开关仍拦截。（测试：test_switch_controls_blocking）
+- 改动按合并基点到 HEAD 计算，目标分支后来进的代码不算本 PR 的改动；范围写法不对或 git 出错退出码 1。（测试：test_merge_base_and_bad_range）
+
+English:
+
+- With `<pack>/module-changelog-check.enabled` on the base branch or HEAD, a PR whose merge-base diff touches a code file (outside `docs/`, not `*.md`, not under a fixtures/testdata/snapshots directory) must add or modify the root `CHANGELOG.md` with at least one package id in the added lines; otherwise it fails with a Chinese hint. Without the switch it only reports. Bad ranges and git errors fail.
+
 ## AC-QA-001 修 BUG 的包，代码提交必须带 Bug-Fix 尾注
 
 中文：

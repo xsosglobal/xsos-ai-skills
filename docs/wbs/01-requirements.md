@@ -1,5 +1,14 @@
 # Requirements
 
+## WP-QA-002 模块变化日志检查（改了代码必须改根目录 CHANGELOG.md）
+
+- 来源：内部：产品负责人 2026-12-22 弹框定「每个功能变化都记进所属模块的变化日志」：每个仓库根目录一份 CHANGELOG.md，和代码同一个 PR，提交检查拦住改了代码却没改根目录 CHANGELOG.md 的 PR。规则文本见 xsos-delivery-control WP-RULE-020。
+- 提出人：产品负责人
+- 问题：现有检查只管提交点名包号、包已立项、一包一事，没有任何检查看根目录 CHANGELOG.md；各仓库根目录变化日志有的没有、有的数月没更新。
+- 判定口径：PR 的改动文件取「目标分支与 HEAD 的合并基点」到 HEAD（三点 diff），不受目标分支后来的提交影响。代码文件指 docs/ 之外、扩展名不是 .md、也不在测试夹具目录（fixtures、__fixtures__、testdata、__snapshots__）里的文件。有代码文件时，根目录 CHANGELOG.md 要在本 PR 中新增或修改，新增行里至少一个包号。
+- 开关：<pack>/module-changelog-check.enabled，按仓库逐个启用；目标分支或 HEAD 上任一处有就拦截，没有只提示、不失败，没开的仓库不受影响。
+- 生效：各仓库 CI 取本仓库 main 的脚本；各仓库建根目录 CHANGELOG.md、放开关、在 workflow 里加这一项检查，各自另立启用包。
+
 ## WP-QA-001 修 BUG 的包，代码提交必须带 Bug-Fix 尾注（CI 拦截）
 
 - 来源：内部：产品负责人 2026-12-21 定。门户 WP-FE-388 的来源写了 BUG-504831A9907E，WP-FE-389 实际来自 BUG-FCC1FFA0F90E，但两个包的提交都没有 Bug-Fix 尾注，CI 全绿合入，两条反馈都没有关联修复包。
