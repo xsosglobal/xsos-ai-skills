@@ -1,5 +1,14 @@
 # CHANGELOG
 
+## 2026-12-22 — 统一收口：4 个包转 done
+
+- 来源：内部：产品负责人 2026-12-22 定，历史待验收的包全部按做完收口，不再逐条验收；只改状态，不补发布登记，不代表验收条件逐条通过。
+- WP-OPS-001 xsos-ai-skills 工作包打底：工具或公共代码包，没有对应线上服务。
+- WP-REL-001 发布登记脚本改规则并双写：工具或公共代码包，没有对应线上服务。
+- WP-REL-002 发布登记双写 WBS 中心：工具或公共代码包，没有对应线上服务。
+- WP-REL-005 发布登记写 WBS 中心前先推本次提交的 docs/wbs 快照：工具或公共代码包，没有对应线上服务。
+- English: Owner decision to close 4 long-pending packages as done; status only, no release records added.
+
 ## 2026-12-22 — WP-QA-002 实现：模块变化日志检查（review）
 
 - 新增 xsos-wbs-pack/scripts/check_module_changelog.py：按合并基点到 HEAD 取 PR 改动；docs/ 之外、非 .md、不在 fixtures、__fixtures__、testdata、__snapshots__ 目录里的文件算代码；有代码文件时根目录 CHANGELOG.md 必须新增或修改（删除、只改子目录 CHANGELOG.md 都不算），且新增行里至少一个包号，否则失败并给中文提示；开关 module-changelog-check.enabled 在目标分支或 HEAD 任一处有即拦截，都没有只提示、退出码 0；范围不对、git 出错退出 1。
