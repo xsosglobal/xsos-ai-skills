@@ -1,5 +1,16 @@
 # CHANGELOG
 
+## 2026-12-23 — 状态校准：6 个包改为 done
+
+- 来源：内部：产品负责人 2026-12-23 同意按真实上线情况改准状态；只改状态，不补发布登记，不代表验收条件逐条通过。
+- WP-QA-002 模块变化日志检查（改了代码必须改根目录 CHANGELOG.md）：review → done。合入 main 后即生效，没有对应线上服务。
+- WP-OPS-001 xsos-ai-skills 工作包打底：review → done。合入 main 后即生效，没有对应线上服务。
+- WP-REL-001 发布登记脚本改规则并双写：review → done。合入 main 后即生效，没有对应线上服务。
+- WP-REL-002 发布登记双写 WBS 中心：review → done。合入 main 后即生效，没有对应线上服务。
+- WP-REL-004 发布登记双写目标缺省改 WBS 中心生产：review → done。合入 main 后即生效，没有对应线上服务。2026-12-23 10:10 已切到生产账本。
+- WP-REL-005 发布登记写 WBS 中心前先推本次提交的 docs/wbs 快照：review → done。合入 main 后即生效，没有对应线上服务。
+- English: Status-only calibration.
+
 ## 2026-12-21 — WP-REL-004 实现：双写目标缺省改 WBS 中心生产（review）
 
 - record_release.py 的 DEFAULT_WBS_URL 改为 https://platform.szsyforging.com/api/v1/discussion/wbs-center，XSOS_WBS_URL 仍可覆盖；脚本说明与 SKILL.md 同步。测试 DefaultWbsUrlTest（只看拼出的地址，不联网）。
