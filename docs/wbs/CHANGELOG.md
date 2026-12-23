@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 2026-12-21 — WP-REL-004 立包（todo）
+
+- 来源：内部：产品负责人 2026-12-21 弹框定。登记脚本双写 WBS 中心的缺省地址由测试站改为生产（xsos-wbs WP-OPS-004 第二部分的前置），XSOS_WBS_URL 仍可覆盖；合并即切换，须在各仓库生产钥匙放好之后于切换窗口合并。只改 docs/wbs。
+
 ## 2026-12-22 — WP-QA-002 实现：模块变化日志检查（review）
 
 - 新增 xsos-wbs-pack/scripts/check_module_changelog.py：按合并基点到 HEAD 取 PR 改动；docs/ 之外、非 .md、不在 fixtures、__fixtures__、testdata、__snapshots__ 目录里的文件算代码；有代码文件时根目录 CHANGELOG.md 必须新增或修改（删除、只改子目录 CHANGELOG.md 都不算），且新增行里至少一个包号，否则失败并给中文提示；开关 module-changelog-check.enabled 在目标分支或 HEAD 任一处有即拦截，都没有只提示、退出码 0；范围不对、git 出错退出 1。
