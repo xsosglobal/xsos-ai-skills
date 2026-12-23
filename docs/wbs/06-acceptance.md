@@ -134,6 +134,23 @@ Verification:
 
 - python3 -m unittest discover -s xsos-package-plan/tests -v 中以上各测试名。
 
+## AC-REL-004 发布登记双写目标缺省改 WBS 中心生产
+
+中文：
+
+- 不设 XSOS_WBS_URL 时，WBS 中心的请求发往 https://platform.szsyforging.com/api/v1/discussion/wbs-center/ledger/releases。（测试：test_default_wbs_url_is_production）
+- 设了 XSOS_WBS_URL 时照旧用它（可指回测试站）。（测试：test_wbs_url_override）
+- 原有双写测试全部照过（写需求讨论、失败处理、本机记录不变）。
+
+English:
+
+- Without XSOS_WBS_URL the WBS center request goes to the production base URL; XSOS_WBS_URL still overrides it. Existing dual-write behaviour is unchanged.
+
+Verification:
+
+- python3 -m unittest discover -s xsos-package-plan/tests -v（CI「Skill scripts」）中以上测试名；测试只检查拼出的地址或用本地假服务器，不联网。
+- 人工：脚本说明与 SKILL.md 发布登记一节写明缺省为生产、XSOS_WBS_URL 可覆盖。
+
 ## AC-REL-005 发布登记写 WBS 中心前先推快照
 
 中文：
