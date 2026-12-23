@@ -10,6 +10,7 @@ import sys
 import tempfile
 import threading
 import importlib.util
+import re
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -23,6 +24,9 @@ class Fake(BaseHTTPRequestHandler):
     posts, latest, status, gets = [], {}, 200, []
     # WBS 中心（路径前缀 /wbs）：收到的请求、返回码与返回体
     wbs_posts, wbs_status, wbs_reply = [], 201, {"release_id": 1, "existing": False}
+    # WBS 中心快照（WP-REL-005）：收到的快照、返回码与返回体；known 不为 None 时照真实规则判发布——
+    # 包号要在某个快照的 02-wbs 里出现过，否则 422（known 是镜像补齐已有快照里的包）。order 记两类请求的先后。
+    snap_posts, snap_status, snap_reply, known, order = [], 201, {"snapshot_id": 1, "existing": False}, None, []
 
     def log_message(self, *a):
         pass
@@ -43,8 +47,18 @@ class Fake(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path.startswith("/wbs/ledger/snapshots"):
+            Fake.order.append("snapshot")
+            Fake.snap_posts.append({"path": self.path, "auth": self.headers.get("Authorization"), **body})
+            if Fake.known is not None and Fake.snap_status in (200, 201):
+                Fake.known |= set(re.findall(r"WP-[A-Z]+-\d+", body["files"].get("docs/wbs/02-wbs.md", "")))
+            return self.reply(Fake.snap_status, Fake.snap_reply)
         if self.path.startswith("/wbs/"):
+            Fake.order.append("release")
             Fake.wbs_posts.append({"path": self.path, "auth": self.headers.get("Authorization"), **body})
+            unknown = [p for p in body.get("packages", []) if Fake.known is not None and p not in Fake.known]
+            if unknown:
+                return self.reply(422, {"error": "这些包号还没在该仓库的快照里立包", "unknown_packages": unknown})
             return self.reply(Fake.wbs_status, Fake.wbs_reply)
         Fake.posts.append({"auth": self.headers.get("Authorization"), **body})
         self.reply(Fake.status, {"ok": True})
@@ -71,6 +85,8 @@ class Base(unittest.TestCase):
     def setUp(self):
         Fake.posts, Fake.latest, Fake.status, Fake.gets = [], {}, 200, []
         Fake.wbs_posts, Fake.wbs_status, Fake.wbs_reply = [], 201, {"release_id": 1, "existing": False}
+        Fake.snap_posts, Fake.snap_status, Fake.snap_reply = [], 201, {"snapshot_id": 1, "existing": False}
+        Fake.known, Fake.order = None, []
         self.repo = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.repo, True)
         self.home = Path(tempfile.mkdtemp())  # 本机记录与钥匙文件都放临时目录，不碰真实 ~/.xsos
@@ -366,6 +382,198 @@ class DualWriteTest(Base):
             for secret in ("relkey_secret", "wbsk_secret"):
                 self.assertNotIn(secret, out + err)
                 self.assertNotIn(secret, self.log.read_text(encoding="utf-8"))
+
+# 校验通过的最小 docs/wbs（同 CI「Self-check」），用来验 validation=passed。
+VALID_PACK = {
+    "docs/wbs/00-brief.md": "# Brief\n\n## Goal\nsmoke.\n\n## Non-goals\nnone.\n",
+    "docs/wbs/01-requirements.md": "# Requirements\n\n## WP-BE-001 smoke\n\n- item.\n",
+    "docs/wbs/02-wbs.md": ("# WBS\n\n| wp_id | title_cn | title_en | type | owner | status | depends_on | acceptance_ref | outputs |\n"
+                           "|---|---|---|---|---|---|---|---|---|\n"
+                           "| WP-BE-001 | 冒烟 | Smoke | backend | owner | todo | none | AC-BE-001 | code |\n"),
+    "docs/wbs/06-acceptance.md": "# Acceptance\n\n## AC-BE-001: Smoke\n\nVerification: test.\n",
+    **{f"docs/wbs/{f}.md": f"# {f}\n" for f in ("03-page-spec", "04-api-contract", "05-data-contract", "07-risks",
+                                                "08-implementation-rules")},
+    "docs/wbs/CHANGELOG.md": "# Changelog\n",
+    "docs/wbs/OWNERS.md": "# Owners\n",
+}
+
+
+class SnapshotFirstTest(Base):
+    """WP-REL-005：写 WBS 中心发布之前，先用同一把钥匙推本次发布提交的 docs/wbs 快照。"""
+
+    def track(self, branch="develop", rev="HEAD"):
+        """模拟检出后的远端跟踪分支 origin/<branch>。"""
+        sh(self.repo, "git", "update-ref", f"refs/remotes/origin/{branch}", sh(self.repo, "git", "rev-parse", rev))
+
+    def register_and_ship(self, wp="WP-QA-010"):
+        """立一个新包（只改 docs/wbs）再提交它的代码，回归 e961e82：WBS 中心已有快照里还没有这个包。"""
+        Fake.latest = {"version": self.base}
+        Fake.known = {"WP-BE-001", "WP-BE-002"}
+        self.commit(f"docs({wp}): 立包", {"docs/wbs/02-wbs.md": f"| wp_id | t |\n|---|---|\n| WP-BE-001 | a |\n"
+                                                              f"| WP-BE-002 | b |\n| {wp} | c |\n"})
+        return self.commit(f"feat({wp}): 实现\n\nWork-Package: {wp}", {"cmd/x.go": "x"})
+
+    def test_new_package_registered_right_away(self):
+        head = self.register_and_ship()
+        self.track()
+        code, out, err = self.run_("--env", "test", wbs_key="wbsk_secret")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(Fake.order, ["snapshot", "release"])
+        snap, rel = Fake.snap_posts[-1], Fake.wbs_posts[-1]
+        self.assertEqual((snap["commit"], rel["version"]), (head, head))
+        self.assertEqual(snap["auth"], rel["auth"])
+        self.assertEqual(snap["auth"], "Bearer wbsk_secret")
+        self.assertEqual(rel["packages"], ["WP-QA-010"])
+        result = json.loads(out)
+        self.assertEqual(result["wbsSnapshot"]["status"], "ok")
+        self.assertEqual(result["wbsCenter"]["status"], "ok")
+        self.assertIn("WBS 中心：已推快照 develop", err)
+        self.assertNotIn("422", err)
+
+    def test_snapshot_body_matches_contract(self):
+        Fake.latest = {"version": self.base}
+        head = self.commit("feat(WP-BE-001): x\n\nWork-Package: WP-BE-001",
+                           {"cmd/x.go": "x", "docs/wbs/initiatives/pur/02-wbs.md": "子包\n",
+                            "docs/wbs/notes.txt": "不是 md\n", "docs/other.md": "不在 docs/wbs\n"})
+        self.track()
+        code, out, err = self.run_("--env", "test", "--repo", "xsos_admin", wbs_key="wbsk_secret")
+        self.assertEqual(code, 0, err)
+        snap = Fake.snap_posts[-1]
+        self.assertEqual(snap["path"], "/wbs/ledger/snapshots")
+        self.assertEqual(set(snap) - {"path", "auth"}, {"repo", "branch", "commit", "files", "validation"})
+        self.assertEqual((snap["repo"], snap["branch"], snap["commit"]), ("xsos-admin", "develop", head))
+        self.assertRegex(snap["commit"], r"^[0-9a-f]{40}$")
+        self.assertEqual(sorted(snap["files"]), ["docs/wbs/02-wbs.md", "docs/wbs/initiatives/pur/02-wbs.md"])
+        self.assertEqual(snap["files"]["docs/wbs/02-wbs.md"], (self.repo / "docs/wbs/02-wbs.md").read_text())
+
+    def test_snapshot_validation_reports_validator_result(self):
+        """夹具的 docs/wbs 不合规 → failed；换成合规的最小包 → passed。都是校验器的真实结果。"""
+        Fake.latest = {"version": self.base}
+        self.commit("feat(WP-BE-001): x\n\nWork-Package: WP-BE-001", {"cmd/x.go": "x"})
+        self.track()
+        code, out, err = self.run_("--env", "test", wbs_key="wbsk_secret")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(Fake.snap_posts[-1]["validation"], "failed")
+        self.commit("feat(WP-BE-001): 合规的包\n\nWork-Package: WP-BE-001", {"cmd/y.go": "y", **VALID_PACK})
+        self.track()
+        code, out, err = self.run_("--env", "test", wbs_key="wbsk_secret")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(Fake.snap_posts[-1]["validation"], "passed")
+        self.assertEqual(json.loads(out)["wbsSnapshot"]["validation"], "passed")
+
+    def test_snapshot_on_main(self):
+        Fake.latest = {"version": self.base}
+        head = self.commit("feat(WP-BE-001): x\n\nWork-Package: WP-BE-001", {"cmd/x.go": "x"})
+        self.track("main")
+        self.track("develop", self.base)  # develop 没有这个提交
+        code, out, err = self.run_("--env", "production", wbs_key="wbsk_secret")
+        self.assertEqual(code, 0, err)
+        self.assertEqual((Fake.snap_posts[-1]["branch"], Fake.snap_posts[-1]["commit"]), ("main", head))
+
+    def test_snapshot_skipped_off_develop_main(self):
+        """本次提交不在 origin/develop、origin/main 上（如 xsos-admin 的 master 发布、门户本机发布分支）：不推、提示、照常写发布。"""
+        head = self.register_and_ship()
+        self.track("develop", self.base)
+        sh(self.repo, "git", "update-ref", "refs/remotes/origin/master", head)
+        code, out, err = self.run_("--env", "production", wbs_key="wbsk_secret")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(Fake.snap_posts, [])
+        self.assertIn("不在 origin/develop、origin/main 上", err)
+        self.assertEqual(json.loads(out)["wbsSnapshot"]["status"], "skipped")
+        self.assertEqual(Fake.order, ["release"])
+        self.assertEqual(len(Fake.posts), 1)
+
+    def test_snapshot_uses_branch_tip_when_behind(self):
+        """回退到旧提交（或发布期间 develop 又合了提交）：推 develop 最新头，不推旧提交，免得最近快照倒回去。"""
+        old = self.commit("feat(WP-BE-001): x\n\nWork-Package: WP-BE-001", {"cmd/x.go": "x"})
+        tip = self.commit("feat(WP-BE-002): y\n\nWork-Package: WP-BE-002", {"cmd/y.go": "y"})
+        self.track()
+        Fake.latest = {"version": tip}
+        code, out, err = self.run_("--env", "test", "--version", old, wbs_key="wbsk_secret")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(Fake.snap_posts[-1]["commit"], tip)
+        self.assertEqual(Fake.wbs_posts[-1]["version"], old)
+        self.assertIn("不是最新头", err)
+
+    def test_snapshot_failure_only_warns(self):
+        self.register_and_ship()
+        self.track()
+        Fake.known = None
+        for status, reply in [(401, {"error": "钥匙无效"}), (500, {"error": "boom"})]:
+            Fake.snap_status, Fake.snap_reply = status, reply
+            for extra in ([], ["--strict"]):
+                code, out, err = self.run_("--env", "test", *extra, wbs_key="wbsk_secret")
+                self.assertEqual(code, 0, err)
+                self.assertIn("WBS 中心推快照失败（不影响发布与需求讨论登记）", err)
+                self.assertIn(f"HTTP {status}", err)
+                self.assertEqual(json.loads(out)["wbsCenter"]["status"], "ok")
+        code, out, err = self.run_("--env", "test", wbs_key="wbsk_secret", wbs_url="http://127.0.0.1:9/wbs")
+        self.assertEqual(code, 0, err)
+        self.assertIn("WBS 中心推快照失败", err)
+        self.assertIn("未连上", err)
+        self.assertEqual(Fake.posts[-1]["packages"], ["WP-QA-010"])  # 需求讨论照常登记
+        self.assertEqual(Fake.order.count("release"), 4)  # 快照失败也照样写发布
+
+    def test_snapshot_existing_is_ok(self):
+        self.register_and_ship()
+        self.track()
+        Fake.known = None
+        Fake.snap_status, Fake.snap_reply = 200, {"snapshot_id": 3, "existing": True}
+        code, out, err = self.run_("--env", "test", wbs_key="wbsk_secret")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["wbsSnapshot"]["status"], "existing")
+        self.assertNotIn("推快照失败", err)
+        self.assertIn("已有，幂等", err)
+
+    def test_multi_app_snapshot_whole_repo(self):
+        self.use_remote_apps()
+        self.commit("feat(WP-BE-064): 图库\n\nWork-Package: WP-BE-064", {"apps/gallery/x.go": "x",
+                                                                        "docs/wbs/02-wbs.md": "| wp_id | t |\n|---|---|\n| WP-BE-064 | g |\n"})
+        self.track()
+        code, out, err = self.run_("--env", "test", "--app", "gallery", wbs_key="wbsk_secret")
+        self.assertEqual(code, 0, err)
+        snap = Fake.snap_posts[-1]
+        self.assertNotIn("app", snap)
+        self.assertEqual(snap["repo"], "xsos-apps")
+        self.assertIn("docs/wbs/02-wbs.md", snap["files"])
+        self.assertEqual(Fake.wbs_posts[-1]["app"], "gallery")
+
+    def use_remote_apps(self):
+        sh(self.repo, "git", "remote", "set-url", "origin", "git@github.com:xsosglobal/xsos-apps.git")
+        Fake.latest = {"version": self.commit("init apps", {"apps/gallery/README.md": "g"})}
+
+    def test_snapshot_dry_run_and_no_key(self):
+        self.register_and_ship()
+        self.track()
+        code, out, err = self.run_("--env", "test", "--dry-run", key="", wbs_key="wbsk_secret")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(Fake.snap_posts, [])
+        snap = json.loads(out)["wbsSnapshot"]
+        self.assertEqual((snap["status"], snap["branch"]), ("dry_run", "develop"))
+        self.assertEqual(snap["files"], 1)
+        code, out, err = self.run_("--env", "test")  # 没钥匙：不推，「没配钥匙」只提示一次
+        self.assertEqual(code, 0, err)
+        self.assertEqual(Fake.snap_posts, [])
+        self.assertEqual(err.count("WBS 中心没配钥匙"), 1)
+        self.assertEqual(json.loads(out)["wbsSnapshot"]["status"], "skipped")
+
+    def test_snapshot_logged_keys_never_printed(self):
+        self.register_and_ship()
+        self.track()
+        summary = self.home / "summary.md"
+        for status, reply in [(201, {"snapshot_id": 1}), (401, {"error": "钥匙无效"})]:
+            Fake.snap_status, Fake.snap_reply = status, reply
+            code, out, err = self.run_("--env", "test", key="relkey_secret", wbs_key="wbsk_secret",
+                                       extra_env={"GITHUB_STEP_SUMMARY": str(summary)})
+            self.assertEqual(code, 0, err)
+            for secret in ("relkey_secret", "wbsk_secret"):
+                self.assertNotIn(secret, out + err)
+                self.assertNotIn(secret, self.log.read_text(encoding="utf-8"))
+                self.assertNotIn(secret, summary.read_text(encoding="utf-8"))
+        lines = self.log_lines()
+        self.assertEqual([l["wbsSnapshot"]["status"] for l in lines], ["ok", "failed"])
+        self.assertIn("WBS 中心快照 ok", summary.read_text(encoding="utf-8"))
+
 
 WBS_ONLY = {"docs/wbs/02-wbs.md": "立包\n", "docs/wbs/01-requirements.md": "需求\n"}
 
