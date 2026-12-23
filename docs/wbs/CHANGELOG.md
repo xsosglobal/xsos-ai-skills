@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 2026-12-21 — WP-REL-004 实现：双写目标缺省改 WBS 中心生产（review）
+
+- record_release.py 的 DEFAULT_WBS_URL 改为 https://platform.szsyforging.com/api/v1/discussion/wbs-center，XSOS_WBS_URL 仍可覆盖；脚本说明与 SKILL.md 同步。测试 DefaultWbsUrlTest（只看拼出的地址，不联网）。
+- 合并即切换：须在各仓库生产钥匙放好后、于切换窗口合并。
+
 ## 2026-12-21 — WP-REL-004 立包（todo）
 
 - 来源：内部：产品负责人 2026-12-21 弹框定。登记脚本双写 WBS 中心的缺省地址由测试站改为生产（xsos-wbs WP-OPS-004 第二部分的前置），XSOS_WBS_URL 仍可覆盖；合并即切换，须在各仓库生产钥匙放好之后于切换窗口合并。只改 docs/wbs。
