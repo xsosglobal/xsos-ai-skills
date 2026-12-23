@@ -26,6 +26,12 @@ POST /ledger/releases。WBS 中心是新账本，双写期间只做核对：它�
 不挡需求讨论登记、不改退出码（--strict 只管需求讨论）。每次结果追加一行到本机记录供比对。
 退出码：0 发布照常；1 加了 --strict 且需求讨论登记失败，或参数不对（两边都没写）；2 参数格式错。
 
+先推快照（WP-REL-005）：写 WBS 中心发布之前，用同一把钥匙把本次发布提交的 docs/wbs 推成快照
+POST /ledger/snapshots，刚立的包马上发布也不会因「快照里还没立包」被 422。只在提交位于本机
+origin/develop 或 origin/main 上时推（WBS 中心只收这两个分支）；提交落后于分支头时推分支头，
+不把 WBS 中心「最近快照」倒回旧提交。files 取法与宿主机快照补齐一致，validation 如实写
+validate_wbs_pack.py 的结果。推快照的任何失败只告警，照样写发布，不改退出码。
+
 用法:
     record_release.py --repo-dir . --env test --version $(git rev-parse HEAD)
     record_release.py --repo-dir . --env production --version <sha> --deployed-at 2026-12-17T10:30:00+08:00
@@ -49,6 +55,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -63,6 +70,11 @@ DEFAULT_WBS_URL = "https://platform-test.szsyforging.com/api/v1/discussion/wbs-c
 WBS_TIMEOUT = 10
 WBS_DIR = Path.home() / ".xsos" / "wbs-center"
 WBS_FAIL = "::warning::WBS 中心双写失败（不影响发布与需求讨论登记）"
+SNAP_FAIL = "::warning::WBS 中心推快照失败（不影响发布与需求讨论登记）"
+SNAPSHOT_TIMEOUT = 30
+SNAPSHOT_BRANCHES = ("develop", "main")  # WBS 中心只收这两个分支的快照；同时在两个上时 develop 优先
+VALIDATOR = Path(__file__).resolve().parents[2] / "xsos-wbs-pack" / "scripts" / "validate_wbs_pack.py"
+VALIDATOR_TIMEOUT = 300
 TRAILER_RE = re.compile(r"^Work-Package:\s*(WP-[A-Z]+-\d{3,5})\s*$", re.M)
 WBS_DOCS = "docs/wbs/"
 APP_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -339,6 +351,148 @@ def wbs_reason(code: int, data: dict) -> str:
     return reason
 
 
+def wbs_post(path: str, payload: dict, key: str, timeout: int) -> tuple[int, dict, str]:
+    """POST 到 WBS 中心：(状态码, 返回体, 连不上时的原因)。从不抛异常，钥匙不进返回值。"""
+    url = (os.environ.get("XSOS_WBS_URL") or DEFAULT_WBS_URL).rstrip("/") + path
+    req = urllib.request.Request(url, data=json.dumps(payload, ensure_ascii=False).encode(), method="POST", headers={
+        "Accept": "application/json", "Content-Type": "application/json", "Authorization": f"Bearer {key}"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            code, raw = r.status, r.read()
+    except urllib.error.HTTPError as e:
+        code, raw = e.code, e.read()
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        return 0, {}, f"连不上 WBS 中心：{getattr(e, 'reason', e)}"[:300]
+    try:
+        data = json.loads(raw or b"{}")
+        data = data if isinstance(data, dict) else {}
+    except ValueError:
+        data = {}
+    return code, data, ""
+
+
+# ---------- 先推快照（WP-REL-005） ----------
+
+def _git_ok(repo: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True)
+
+
+def snapshot_source(repo: Path, version: str) -> tuple[str, str, str]:
+    """(分支, 要推的提交, 提示)。分支为空表示不推，提示写原因。
+    只看本机远端跟踪分支 origin/develop、origin/main（不 fetch）：提交就是分支头时推它；
+    在分支上但落后（回退、发布期间又合了提交）时推分支头，不把 WBS 中心「最近快照」倒回旧提交。"""
+    behind: tuple[str, str] | None = None
+    for branch in SNAPSHOT_BRANCHES:
+        p = _git_ok(repo, "rev-parse", "--verify", "-q", f"refs/remotes/origin/{branch}^{{commit}}")
+        tip = p.stdout.strip() if p.returncode == 0 else ""
+        if not tip:
+            continue
+        if tip == version:
+            return branch, version, ""
+        if behind is None and _git_ok(repo, "merge-base", "--is-ancestor", version, tip).returncode == 0:
+            behind = (branch, tip)
+    if behind:
+        branch, tip = behind
+        return branch, tip, (f"本次发布 {version[:8]} 在 {branch} 上但不是最新头，推 {branch} 最新头 {tip[:8]} 的快照"
+                             "（含本次的包，不把 WBS 中心最近快照倒回旧提交）")
+    return "", "", (f"本次发布 {version[:8]} 不在 origin/develop、origin/main 上（WBS 中心只收这两个分支的快照），"
+                    "没推快照，照常写发布")
+
+
+def _extract(repo: Path, commit: str, dest: Path, *paths: str) -> bool:
+    """git archive 流式解到 dest（大仓库不整个读进内存）。"""
+    arch = subprocess.Popen(["git", "archive", commit, *paths], cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    tar = subprocess.run(["tar", "-x", "-C", str(dest)], stdin=arch.stdout, capture_output=True)
+    arch.stdout.close()
+    return arch.wait() == 0 and tar.returncode == 0
+
+
+def run_validator(pack: Path) -> tuple[str, str]:
+    """(passed / failed / 空, 提示)。如实记 validate_wbs_pack.py 的结果；校验器不在或跑崩了返回空，不冒充结果。"""
+    if not VALIDATOR.is_file():
+        return "", f"找不到校验器 {VALIDATOR}，快照不带 validation"
+    try:
+        p = subprocess.run([sys.executable, str(VALIDATOR), str(pack)], capture_output=True, text=True,
+                           timeout=VALIDATOR_TIMEOUT)
+    except (OSError, subprocess.SubprocessError) as e:
+        return "", f"校验器没跑完（{type(e).__name__}），快照不带 validation"
+    if p.returncode != 0 and "Traceback" in p.stderr:
+        return "", "校验器运行出错（不是校验不通过），快照不带 validation"
+    return ("passed" if p.returncode == 0 else "failed"), ""
+
+
+def build_snapshot(repo: Path, name: str, branch: str, commit: str) -> tuple[dict | None, str]:
+    """(快照请求体, 提示)。files 与宿主机快照补齐（snapshot_sync.py）同一取法：该提交 docs/wbs 下全部 .md
+    （含子目录），路径带 docs/wbs/ 前缀，按文本读，同一提交两边内容相同、互为幂等。不带 app（多应用仓库快照整仓）。"""
+    if _git_ok(repo, "cat-file", "-e", f"{commit}:docs/wbs/02-wbs.md").returncode != 0:
+        return None, f"{commit[:8]} 没有 docs/wbs/02-wbs.md，没推快照"
+    with tempfile.TemporaryDirectory(prefix="xsos-snapshot-") as td:
+        src = Path(td)
+        # 整仓取出：校验器要核对验收证据指向的代码与测试文件是否存在（与宿主机补齐一致）。
+        if not _extract(repo, commit, src):
+            return None, f"取不出 {commit[:8]} 的文件，没推快照"
+        wbs = src / "docs" / "wbs"
+        try:
+            files = {p.relative_to(src).as_posix(): p.read_text(encoding="utf-8") for p in sorted(wbs.rglob("*.md"))}
+        except (OSError, UnicodeDecodeError) as e:
+            return None, f"读 {commit[:8]} 的 docs/wbs 失败（{type(e).__name__}），没推快照"
+        validation, hint = run_validator(wbs)
+    body = {"repo": name, "branch": branch, "commit": commit, "files": files}
+    if validation:
+        body["validation"] = validation
+    return body, hint
+
+
+def push_snapshot(repo_dir: str, body: dict, dry_run: bool) -> dict:
+    """写发布之前把本次发布提交的 docs/wbs 推成快照。从不抛异常：结果在返回值里
+    （status=ok/existing/skipped/failed/dry_run；quiet=True 表示原因已由写发布一步提示，不重复打印）。"""
+    repo, name, version = Path(repo_dir).resolve(), canonical_repo(body["repo"]), body["version"]
+    out: dict = {"repo": name}
+    if not dry_run:
+        key, why = wbs_key(name)
+        if not key:
+            return {**out, "status": "skipped", "reason": why, "quiet": True}
+    branch, commit, note = snapshot_source(repo, version)
+    out.update({"branch": branch, "commit": commit} if branch else {})
+    if note:
+        out["note"] = note
+    if not branch:
+        return {**out, "status": "skipped", "reason": note}
+    if dry_run:
+        p = _git_ok(repo, "ls-tree", "-r", "--name-only", commit, "--", "docs/wbs")
+        return {**out, "status": "dry_run", "files": sum(1 for f in p.stdout.splitlines() if f.endswith(".md"))}
+    snap, hint = build_snapshot(repo, name, branch, commit)
+    if hint:
+        out["hint"] = hint
+    if snap is None:
+        return {**out, "status": "skipped", "reason": hint}
+    out.update({"files": len(snap["files"]), "validation": snap.get("validation", "")})
+    code, data, err = wbs_post("/ledger/snapshots", snap, key, SNAPSHOT_TIMEOUT)
+    if err:
+        return {**out, "status": "failed", "code": 0, "reason": err}
+    if code == 201:
+        return {**out, "status": "ok", "code": code}
+    if code == 200 and data.get("existing"):
+        return {**out, "status": "existing", "code": code}
+    return {**out, "status": "failed", "code": code, "reason": wbs_reason(code, data)}
+
+
+def report_snapshot(result: dict) -> None:
+    status = result["status"]
+    for k in ("note", "hint"):
+        if result.get(k) and result.get(k) != result.get("reason"):
+            print(result[k], file=sys.stderr)
+    if status in ("ok", "existing"):
+        print(f"WBS 中心：已推快照 {result['branch']} {result['commit'][:8]}"
+              f"（{'已有，幂等' if status == 'existing' else '新快照'}，{result['files']} 个文件，"
+              f"校验 {result.get('validation') or '未记'}）", file=sys.stderr)
+    elif status == "skipped" and not result.get("quiet"):
+        print(result["reason"], file=sys.stderr)
+    elif status == "failed":
+        code = f"HTTP {result['code']}" if result["code"] else "未连上"
+        print(f"{SNAP_FAIL}：{code} {result['reason']}；照样写发布", file=sys.stderr)
+
+
 def write_wbs(body: dict, dry_run: bool, app: str = "") -> dict:
     """把同一份登记写 WBS 中心。从不抛异常：结果放在返回值里（status=ok/existing/skipped/failed/dry_run）。"""
     out: dict = {"repo": canonical_repo(body["repo"])}
@@ -351,21 +505,9 @@ def write_wbs(body: dict, dry_run: bool, app: str = "") -> dict:
     key, why = wbs_key(out["repo"])
     if not key:
         return {**out, "status": "skipped", "reason": why}
-    url = (os.environ.get("XSOS_WBS_URL") or DEFAULT_WBS_URL).rstrip("/") + "/ledger/releases"
-    req = urllib.request.Request(url, data=json.dumps(payload, ensure_ascii=False).encode(), method="POST", headers={
-        "Accept": "application/json", "Content-Type": "application/json", "Authorization": f"Bearer {key}"})
-    try:
-        with urllib.request.urlopen(req, timeout=WBS_TIMEOUT) as r:
-            code, raw = r.status, r.read()
-    except urllib.error.HTTPError as e:
-        code, raw = e.code, e.read()
-    except (urllib.error.URLError, TimeoutError, OSError) as e:
-        return {**out, "status": "failed", "code": 0, "reason": f"连不上 WBS 中心：{getattr(e, 'reason', e)}"[:300]}
-    try:
-        data = json.loads(raw or b"{}")
-        data = data if isinstance(data, dict) else {}
-    except ValueError:
-        data = {}
+    code, data, err = wbs_post("/ledger/releases", payload, key, WBS_TIMEOUT)
+    if err:
+        return {**out, "status": "failed", "code": 0, "reason": err}
     if code == 201:
         return {**out, "status": "ok", "code": code}
     if code == 200 and data.get("existing"):
@@ -402,11 +544,13 @@ def append_log(entry: dict) -> None:
         print(f"双写本机记录没写成（{path}：{e.strerror}），不影响登记", file=sys.stderr)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
-        w = entry["wbsCenter"]
+        w, s = entry["wbsCenter"], entry.get("wbsSnapshot") or {}
+        snap = (f"，WBS 中心快照 {s['status']}{'（' + s['reason'] + '）' if s.get('reason') else ''}"
+                if s else "")
         try:
             with open(summary, "a", encoding="utf-8") as f:
                 f.write(f"- 发布登记 {entry['repo']} {entry['environment']} {str(entry['version'])[:8]}："
-                        f"需求讨论 {entry['legacy']['status']}，WBS 中心 {w['status']}"
+                        f"需求讨论 {entry['legacy']['status']}{snap}，WBS 中心 {w['status']}"
                         f"{'（' + w['reason'] + '）' if w.get('reason') else ''}\n")
         except OSError:
             pass
@@ -445,9 +589,12 @@ def main(argv=None) -> int:
             http("POST", f"{base}/releases", key, body)
         except LedgerError as e:
             legacy = {"status": "failed", "reason": str(e)[:300]}
+    # 先推快照再写发布（WP-REL-005）：快照失败只告警，照样写发布。
+    snap = push_snapshot(args.repo_dir, body, args.dry_run)
+    snap_out = {k: v for k, v in snap.items() if k != "quiet"}
     wbs = write_wbs(body, args.dry_run, app)
-    print(json.dumps({**body, **({"app": app} if app else {}), "note": note, "dryRun": args.dry_run, "wbsCenter": wbs},
-                     ensure_ascii=False))
+    print(json.dumps({**body, **({"app": app} if app else {}), "note": note, "dryRun": args.dry_run,
+                      "wbsSnapshot": snap_out, "wbsCenter": wbs}, ensure_ascii=False))
     for n in notices:
         print(n, file=sys.stderr)
     if legacy["status"] == "failed":
@@ -456,12 +603,13 @@ def main(argv=None) -> int:
         print(f"发布登记：{body['repo']}{'/' + app if app else ''} {args.env} {body['version'][:8]} · "
               f"{len(body['packages'])} 个包（{note}）",
               file=sys.stderr)
+    report_snapshot(snap)
     report_wbs(wbs)
     if not args.dry_run:
         append_log({"ranAt": ran_at, "repo": body["repo"], "canonicalRepo": wbs["repo"], **({"app": app} if app else {}),
                     "environment": args.env,
                     "version": body["version"], "packages": len(body["packages"]), "deployedAt": body["deployedAt"],
-                    "legacy": legacy, "wbsCenter": {k: v for k, v in wbs.items() if k != "body"}})
+                    "legacy": legacy, "wbsSnapshot": snap_out, "wbsCenter": {k: v for k, v in wbs.items() if k != "body"}})
     return 1 if legacy["status"] == "failed" and args.strict else 0
 
 

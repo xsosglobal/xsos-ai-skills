@@ -4,6 +4,26 @@
 
 - 来源：内部：产品负责人 2026-12-21 弹框定。登记脚本双写 WBS 中心的缺省地址由测试站改为生产（xsos-wbs WP-OPS-004 第二部分的前置），XSOS_WBS_URL 仍可覆盖；合并即切换，须在各仓库生产钥匙放好之后于切换窗口合并。只改 docs/wbs。
 
+## 2026-12-22 — WP-QA-002 实现：模块变化日志检查（review）
+
+- 新增 xsos-wbs-pack/scripts/check_module_changelog.py：按合并基点到 HEAD 取 PR 改动；docs/ 之外、非 .md、不在 fixtures、__fixtures__、testdata、__snapshots__ 目录里的文件算代码；有代码文件时根目录 CHANGELOG.md 必须新增或修改（删除、只改子目录 CHANGELOG.md 都不算），且新增行里至少一个包号，否则失败并给中文提示；开关 module-changelog-check.enabled 在目标分支或 HEAD 任一处有即拦截，都没有只提示、退出码 0；范围不对、git 出错退出 1。
+- 测试 test_check_module_changelog.py 7 条全过；反证四项：去掉缺日志判定、去掉包号判定、开关只看 HEAD、改成两点 diff，对应测试变红。SKILL.md 资源一节加用法。不改任何仓库的 CI 与开关，各仓库启用另立包。
+
+## 2026-12-22 — WP-QA-002 立包：模块变化日志检查（todo）
+
+- 来源：内部：产品负责人 2026-12-22 弹框定「每个功能变化都记进所属模块的变化日志」，规则文本见 xsos-delivery-control WP-RULE-020。新增 check_module_changelog.py：PR 改了代码文件却没改根目录 CHANGELOG.md 就失败；开关 module-changelog-check.enabled 逐仓库启用。
+- 取号：本仓库 02-wbs、各远端分支、开着的 PR 与 refs/xsos/wp 中 QA 只用到 001，取 WP-QA-002，已推 refs/xsos/wp/WP-QA-002 占号。本次只立包，不写代码。
+
+## 2026-12-21 — WP-REL-005 实现：写 WBS 中心发布前先推本次提交的 docs/wbs 快照（review）
+
+- record_release.py：需求讨论写完后，先用同一把钥匙推 POST /ledger/snapshots，再写 POST /ledger/releases。提交是 origin/develop 或 origin/main 的头时推它；在分支上但落后时推分支头；不在这两个分支上跳过并提示。files 取该提交 docs/wbs 下全部 .md（与宿主机快照补齐一致），validation 为 validate_wbs_pack.py 实际结果，不带 app。推快照任何失败只告警，照样写发布、不改退出码；200 existing 算成功。结果进标准输出 wbsSnapshot、本机记录与步骤摘要。
+- 测试 SnapshotFirstTest 11 条（假服务器照真实规则：包号不在任何快照里 422）；反证两项：去掉先推快照，test_new_package_registered_right_away 等变红；非 develop/main 提交仍推，test_snapshot_skipped_off_develop_main 变红。SKILL.md 发布登记一节同步。不推任何真实快照、不登记任何真实发布。
+
+## 2026-12-21 — WP-REL-005 立包：发布登记写 WBS 中心前先推本次提交的 docs/wbs 快照（todo）
+
+- 来源：内部：产品负责人 2026-12-21 弹框定。xsos-admin 测试站发布 e961e82 写 WBS 中心 422（WP-QA-010 还没进快照），快照靠宿主机补齐最多晚 15 分钟。
+- 取号：本仓库 02-wbs、各远端分支、开着的 PR（#38/#39 为 WP-REL-004）与 refs/xsos/wp 中 REL 已用到 004，取 WP-REL-005，已推 refs/xsos/wp/WP-REL-005 占号。本次只立包，不写代码。
+
 ## 2026-12-21 — WP-QA-001 转 done
 
 - 实现 #35 已合入 main（8e3daff2），各仓库 CI 取 main 的 check_commit_packages.py，规则 3 当即生效。门户 WP-QA-171（#499）、xsos-admin WP-QA-010（#887）已打开 commit-check.enabled，连同原已开启的 xsos-apps、xsos-wbs、本仓库，来源是 BUG 的包，代码提交缺 Bug-Fix 尾注即被拦。纯 CI 规则类包，合入 main 即 done。
