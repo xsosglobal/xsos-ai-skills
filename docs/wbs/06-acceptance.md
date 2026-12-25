@@ -175,3 +175,14 @@ Verification:
 
 - python3 -m unittest discover -s xsos-package-plan/tests -v（CI「Skill scripts」）中以上各测试名；测试用本地假服务器，不联网。
 - 人工：对 WBS 中心测试站做一次只读健康检查，不推任何快照、不登记任何发布。
+
+## AC-REL-006 发布登记推快照：支持分目录的包清单和 master 分支
+
+- 清单只在子目录、只有 origin/master 时，先推快照再写发布，branch 为 master，files 含各目录全部 .md。（测试：test_split_pack_on_master）
+- 有 develop 或 main 时不认 master，行为与改前一致。（测试：test_snapshot_skipped_off_develop_main）
+- 各目录都通过校验才写 passed，任一不过写 failed。（测试：test_split_pack_validation）
+- 根目录和子目录都没有清单时不推、提示一行，照常写发布。（测试：test_no_pack_skips_snapshot）
+
+Verification:
+
+- python3 -m unittest discover -s xsos-package-plan/tests -v。

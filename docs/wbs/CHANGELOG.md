@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 2026-12-25 — WP-REL-006 立包：推快照支持分目录的包清单和 master 分支，状态 todo
+
+- 来源：内部：产品负责人 2026-12-25 同意（「把自动登记做好」）。占号 refs/xsos/wp/WP-REL-006。
+- English: Opened WP-REL-006 so the recorder can push snapshots for split packs on master-only repositories.
+
 ## 2026-12-23 — 状态校准：6 个包改为 done
 
 - 来源：内部：产品负责人 2026-12-23 同意按真实上线情况改准状态；只改状态，不补发布登记，不代表验收条件逐条通过。
