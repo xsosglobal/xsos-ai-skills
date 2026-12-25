@@ -247,6 +247,25 @@ def packages_between(repo: Path, previous: str, version: str, app: str = "") -> 
     return sorted(found)
 
 
+def packages_since(repo: Path, prev: str, version: str, app: str, known: set[str]) -> tuple[list[str], str, str]:
+    """比上次登记的版本多发出去的包：(包清单, 说明, 告警)。known 是这个环境以前登记过的版本。"""
+    def ancestor(a: str, b: str) -> bool:
+        return _git_ok(repo, "merge-base", "--is-ancestor", a, b).returncode == 0
+
+    suffix = f"（只算 apps/{app}/）" if app else ""
+    if ancestor(prev, version):
+        return packages_between(repo, prev, version, app), f"比上次 {prev[:8]} 多发出去的包{suffix}", ""
+    if ancestor(version, prev) or version in known:
+        return [], f"上次登记的 {prev[:8]} 不在这次版本的历史里（回滚），只登记版本", ""
+    if _git_ok(repo, "merge-base", prev, version).returncode != 0:
+        note = f"上次登记的 {prev[:8]} 本机没有、或和这次版本没有共同历史，算不出包，只登记版本"
+        return [], note, f"::warning::{note}；请人工核对这次上线了哪些包"
+    # 两个版本各在一条分支上（从发布分支出版本，WP-REL-007）：记这次有、上次没有的，
+    # 去掉上次那条分支上已发过的包号（摘过去的提交编号不同、包号相同）。
+    ours = set(packages_between(repo, prev, version, app)) - set(packages_between(repo, version, prev, app))
+    return sorted(ours), f"比上次 {prev[:8]} 多发出去的包（两个版本不在同一条分支上）{suffix}", ""
+
+
 def http(method: str, url: str, key: str, body: dict | None = None):
     data = json.dumps(body, ensure_ascii=False).encode() if body is not None else None
     req = urllib.request.Request(url, data=data, method=method, headers={
@@ -283,6 +302,7 @@ def plan(args) -> tuple[dict, str, str, str, str, list[str]]:
     if not key and not args.dry_run:
         raise LedgerError("没有发布登记密钥（XSOS_RELEASE_KEY）")
     items = [] if args.dry_run and not key else previous_releases(base, key, name, args.env)
+    known = set() if app else {str(i.get("version", "")) for i in items}  # 多应用的登记不分应用，不能拿来判断回滚
     if app:
         # 需求讨论不分应用：同一版本可能是别的应用刚登记的，往前找一条不同版本的当「上次」。
         items = [i for i in items if str(i.get("version", "")) != version]
@@ -293,12 +313,9 @@ def plan(args) -> tuple[dict, str, str, str, str, list[str]]:
         packages = sorted(str(p) for p in (last.get("packages") or []))
         deployed = str(last.get("deployedAt") or deployed)
         note = f"{version[:8]} 已登记过，沿用当时的包清单与上线时间（重跑）"
-    elif prev and subprocess.run(["git", "merge-base", "--is-ancestor", prev, version], cwd=repo).returncode != 0:
-        # 回滚或换了历史：上一次不在这次的祖先里，没法算差，不登记包，只登记版本。
-        packages, note = [], f"上次登记的 {prev[:8]} 不在这次版本的历史里（回滚？），只登记版本"
     elif prev:
-        packages = packages_between(repo, prev, version, app)
-        note = f"比上次 {prev[:8]} 多发出去的包" + (f"（只算 apps/{app}/）" if app else "")
+        packages, note, hint = packages_since(repo, prev, version, app, known)
+        notices += [hint] if hint else []
     else:
         packages, note = [], "第一次登记，只记版本（不按 02-wbs 全部算）"
     # 需求讨论接口不收 app 字段（未知字段一律 400），应用名只写 WBS 中心、标准输出与本机记录。
