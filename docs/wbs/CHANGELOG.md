@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 2026-12-25 — WP-REL-006 推快照支持分目录的包清单和 master 分支（实现），todo → review
+
+- 没有根目录清单、清单在 docs/wbs 子目录的仓库也推快照；远端没有 develop、main 时才认 master；校验按目录分别跑。其他仓库行为不变。
+- English: The recorder pushes snapshots for split packs and for repositories whose only mainline is master.
+
 ## 2026-12-25 — WP-REL-006 立包：推快照支持分目录的包清单和 master 分支，状态 todo
 
 - 来源：内部：产品负责人 2026-12-25 同意（「把自动登记做好」）。占号 refs/xsos/wp/WP-REL-006。

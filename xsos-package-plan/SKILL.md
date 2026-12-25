@@ -86,6 +86,7 @@ python3 scripts/record_release.py --repo-dir ~/work/gitee/xsos-apps --app deviat
 - **多应用仓库**（仓库名表 `references/repo-names.json` 里标 `multiApp`，现为 xsos-apps）必须带 `--app <应用名>`，只算改了 `apps/<应用名>/` 下文件的提交；`tools/`、`.github/` 等公共目录本包不登记。不带 `--app`、`apps/<应用名>/` 不存在、单应用仓库带了 `--app`，都退出 1，需求讨论与 WBS 中心都不写。应用名写进 WBS 中心请求体（`app`）、标准输出与本机记录；需求讨论接口不收 `app` 字段，请求体不变。
   - 需求讨论不分应用：「上次」取该仓库该环境最近一条不同版本的登记（可能是别的应用的），两个应用交替发布时，中间只发了另一个应用的那段提交会漏算；WP-REL-003 改从 WBS 中心按应用读上次后消除。
 - **上线时间 `--deployed-at`**：ISO 8601 带时区（`+08:00` 或 `Z`），换成 UTC 写两边。手动登记必填，不传退出 1；流水线不传就取运行时刻并提示一行——流水线指 GitHub Actions（`GITHUB_ACTIONS=true`）、`XSOS_RELEASE_PIPELINE=1`，以及门户 `scripts/record_release.sh`、玄枢 `scripts/record-release.sh` 这两个发布脚本调用。晚于当前 5 分钟以上退出 1。`--dry-run` 不传按运行时刻预演。
+- **推快照的清单位置与分支**：先认 `docs/wbs/02-wbs.md`，没有才认 `docs/wbs/<目录>/02-wbs.md`（一层）；分支认 origin/develop、origin/main，两个都没有才认 origin/master。发布提交不在这些分支上（从发布分支出版本）时不推，靠宿主机每 10 分钟补快照。
 - **第一次登记只记版本**（需求讨论里该仓库该环境没有上次）：包清单为空，不再按 02-wbs 全部算。上次登记的版本不在这次历史里（回滚）也只登记版本。
 - **仓库名统一为 GitHub 仓库名**：`--repo` 先查仓库名表（`xsos_admin` → `xsos-admin`、本机目录名 → 标准名），表里没有就按 git 远端 origin 的 GitHub 仓库名，仍得不到退出 1。两边（含查上次登记）都用标准名。
 - 退出码：0 发布照常；1 参数不对（上面几条，两边都没写，不论 `--strict`）或加了 `--strict` 且需求讨论登记失败；2 参数格式错。

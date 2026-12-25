@@ -73,7 +73,8 @@ WBS_DIR = Path.home() / ".xsos" / "wbs-center"
 WBS_FAIL = "::warning::WBS 中心双写失败（不影响发布与需求讨论登记）"
 SNAP_FAIL = "::warning::WBS 中心推快照失败（不影响发布与需求讨论登记）"
 SNAPSHOT_TIMEOUT = 30
-SNAPSHOT_BRANCHES = ("develop", "main")  # WBS 中心只收这两个分支的快照；同时在两个上时 develop 优先
+SNAPSHOT_BRANCHES = ("develop", "main")  # 同时在两个上时 develop 优先
+SNAPSHOT_FALLBACK = ("master",)  # 远端既没有 develop 也没有 main 时才认（WP-REL-006，如 xsos-iot-agent）
 VALIDATOR = Path(__file__).resolve().parents[2] / "xsos-wbs-pack" / "scripts" / "validate_wbs_pack.py"
 VALIDATOR_TIMEOUT = 300
 TRAILER_RE = re.compile(r"^Work-Package:\s*(WP-[A-Z]+-\d{3,5})\s*$", re.M)
@@ -382,12 +383,12 @@ def snapshot_source(repo: Path, version: str) -> tuple[str, str, str]:
     """(分支, 要推的提交, 提示)。分支为空表示不推，提示写原因。
     只看本机远端跟踪分支 origin/develop、origin/main（不 fetch）：提交就是分支头时推它；
     在分支上但落后（回退、发布期间又合了提交）时推分支头，不把 WBS 中心「最近快照」倒回旧提交。"""
+    def tips(names: tuple[str, ...]) -> list[tuple[str, str]]:
+        found = [(b, _git_ok(repo, "rev-parse", "--verify", "-q", f"refs/remotes/origin/{b}^{{commit}}")) for b in names]
+        return [(b, p.stdout.strip()) for b, p in found if p.returncode == 0 and p.stdout.strip()]
+
     behind: tuple[str, str] | None = None
-    for branch in SNAPSHOT_BRANCHES:
-        p = _git_ok(repo, "rev-parse", "--verify", "-q", f"refs/remotes/origin/{branch}^{{commit}}")
-        tip = p.stdout.strip() if p.returncode == 0 else ""
-        if not tip:
-            continue
+    for branch, tip in tips(SNAPSHOT_BRANCHES) or tips(SNAPSHOT_FALLBACK):
         if tip == version:
             return branch, version, ""
         if behind is None and _git_ok(repo, "merge-base", "--is-ancestor", version, tip).returncode == 0:
@@ -422,10 +423,21 @@ def run_validator(pack: Path) -> tuple[str, str]:
     return ("passed" if p.returncode == 0 else "failed"), ""
 
 
+def pack_dirs(repo: Path, commit: str) -> list[str]:
+    """包清单所在目录：有 docs/wbs/02-wbs.md 只认它；没有才认 docs/wbs/<目录>/02-wbs.md（一层，WP-REL-006）。
+    与 WBS 中心（xsos-wbs cmd/server/packdirs.go）一致。"""
+    p = _git_ok(repo, "-c", "core.quotePath=false", "ls-tree", "-r", "--name-only", commit, "--", "docs/wbs")
+    names = p.stdout.splitlines() if p.returncode == 0 else []
+    if "docs/wbs/02-wbs.md" in names:
+        return ["docs/wbs"]
+    return sorted(n.rsplit("/", 1)[0] for n in names if n.count("/") == 3 and n.endswith("/02-wbs.md"))
+
+
 def build_snapshot(repo: Path, name: str, branch: str, commit: str) -> tuple[dict | None, str]:
     """(快照请求体, 提示)。files 与宿主机快照补齐（snapshot_sync.py）同一取法：该提交 docs/wbs 下全部 .md
     （含子目录），路径带 docs/wbs/ 前缀，按文本读，同一提交两边内容相同、互为幂等。不带 app（多应用仓库快照整仓）。"""
-    if _git_ok(repo, "cat-file", "-e", f"{commit}:docs/wbs/02-wbs.md").returncode != 0:
+    dirs = pack_dirs(repo, commit)
+    if not dirs:
         return None, f"{commit[:8]} 没有 docs/wbs/02-wbs.md，没推快照"
     with tempfile.TemporaryDirectory(prefix="xsos-snapshot-") as td:
         src = Path(td)
@@ -437,7 +449,10 @@ def build_snapshot(repo: Path, name: str, branch: str, commit: str) -> tuple[dic
             files = {p.relative_to(src).as_posix(): p.read_text(encoding="utf-8") for p in sorted(wbs.rglob("*.md"))}
         except (OSError, UnicodeDecodeError) as e:
             return None, f"读 {commit[:8]} 的 docs/wbs 失败（{type(e).__name__}），没推快照"
-        validation, hint = run_validator(wbs)
+        results = [run_validator(src / d) for d in dirs]
+    hint = next((h for _, h in results if h), "")
+    states = {v for v, _ in results}
+    validation = "" if "" in states else "failed" if "failed" in states else "passed"  # 有一份没跑成就不写结果
     body = {"repo": name, "branch": branch, "commit": commit, "files": files}
     if validation:
         body["validation"] = validation
