@@ -483,6 +483,49 @@ class SnapshotFirstTest(Base):
         self.assertEqual(Fake.order, ["release"])
         self.assertEqual(len(Fake.posts), 1)
 
+    def split_pack(self, bad=False):
+        """清单分在两个目录、没有根目录那份，远端只有 master（xsos-iot-agent 的样子）。"""
+        sh(self.repo, "git", "rm", "-q", "-r", "docs/wbs")
+        files = {f"docs/wbs/{d}/{k.rsplit('/', 1)[1]}": v.replace("BE-001", f"BE-00{n}")
+                 for n, d in ((1, "label"), (2, "print")) for k, v in VALID_PACK.items()}
+        if bad:
+            del files["docs/wbs/print/00-brief.md"]
+        head = self.commit("feat(WP-BE-002): 打印\n\nWork-Package: WP-BE-002", {"cmd/x.go": "x", **files})
+        Fake.latest = {"version": self.base}
+        Fake.known = None
+        self.track("master")
+        return head, files
+
+    def test_split_pack_on_master(self):
+        head, files = self.split_pack()
+        code, out, err = self.run_("--env", "production", wbs_key="wbsk_secret")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(Fake.order, ["snapshot", "release"])
+        snap = Fake.snap_posts[-1]
+        self.assertEqual((snap["branch"], snap["commit"]), ("master", head))
+        self.assertEqual(sorted(snap["files"]), sorted(files))
+        self.assertEqual(Fake.wbs_posts[-1]["packages"], ["WP-BE-002"])
+
+    def test_split_pack_validation(self):
+        for bad, want in ((False, "passed"), (True, "failed")):
+            with self.subTest(bad=bad):
+                sh(self.repo, "git", "checkout", "-q", "-f", "--detach", self.base)
+                self.split_pack(bad)
+                code, out, err = self.run_("--env", "production", wbs_key="wbsk_secret")
+                self.assertEqual(code, 0, err)
+                self.assertEqual(Fake.snap_posts[-1]["validation"], want)
+
+    def test_no_pack_skips_snapshot(self):
+        sh(self.repo, "git", "rm", "-q", "-r", "docs/wbs")
+        self.commit("feat(WP-BE-001): x\n\nWork-Package: WP-BE-001", {"cmd/x.go": "x", "docs/wbs/a/b/02-wbs.md": "太深不认\n"})
+        Fake.latest = {"version": self.base}
+        self.track("master")
+        code, out, err = self.run_("--env", "production", wbs_key="wbsk_secret")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(Fake.snap_posts, [])
+        self.assertIn("没有 docs/wbs/02-wbs.md", err)
+        self.assertEqual(Fake.order, ["release"])
+
     def test_snapshot_uses_branch_tip_when_behind(self):
         """回退到旧提交（或发布期间 develop 又合了提交）：推 develop 最新头，不推旧提交，免得最近快照倒回去。"""
         old = self.commit("feat(WP-BE-001): x\n\nWork-Package: WP-BE-001", {"cmd/x.go": "x"})
