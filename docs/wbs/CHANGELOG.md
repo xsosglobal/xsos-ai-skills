@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 2026-12-25 — WP-REL-007 review → done
+
+- #49 已合并生效；用它把助手 v0.0.42～v0.0.61 漏记的 29 个包按真实上线时间补登进两本生产账本，逐条核对一致。
+- English: WP-REL-007 is in effect; 29 missed device agent packages were backfilled and verified.
+
 ## 2026-12-25 — WP-REL-007 从不同分支出版本时不再漏记（实现），in_progress → review
 
 - 两个版本各在一条分支上时，算出这次多发的包；回滚仍记 0 个包；没有共同历史时告警。
