@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 2026-12-25 — WP-REL-006 review → done
+
+- #46 已合并到 main，助手流水线每次发布都取 main 上的脚本，合并即生效。
+- 用助手仓库 origin/master 演练：能取到 master 快照（44 个文件）；从发布分支出的版本不推快照，照常登记，包清单靠定时补快照。
+- English: WP-REL-006 is merged and in effect; dry run against the device agent repository produces a master snapshot.
+
 ## 2026-12-25 — WP-REL-006 推快照支持分目录的包清单和 master 分支（实现），todo → review
 
 - 没有根目录清单、清单在 docs/wbs 子目录的仓库也推快照；远端没有 develop、main 时才认 master；校验按目录分别跑。其他仓库行为不变。
