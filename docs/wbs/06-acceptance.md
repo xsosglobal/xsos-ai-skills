@@ -186,3 +186,14 @@ Verification:
 Verification:
 
 - python3 -m unittest discover -s xsos-package-plan/tests -v。
+
+## AC-REL-007 发布登记：从不同分支出版本时不再漏记
+
+- 上次版本在发布分支、这次版本在主线时，登记这次多出来的包，不记 0 个。（测试：test_diverged_release_counts_new_packages）
+- 上次分支上已发过的包（摘过去的提交）不重复登记。（测试：test_diverged_release_skips_already_shipped）
+- 退回到旧版本仍记 0 个包，包括退回到另一条分支上以前登记过的版本。（测试：test_rollback_records_version_only、test_rollback_to_diverged_known_version）
+- 没有共同历史或本机没有上次的提交时，只登记版本并告警。（测试：test_unrelated_history_warns）
+
+Verification:
+
+- python3 -m unittest discover -s xsos-package-plan/tests -v。

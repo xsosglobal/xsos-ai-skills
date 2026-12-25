@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 2026-12-25 — 立包 WP-REL-007 发布登记：从不同分支出版本时不再漏记
+
+- 上次版本不在这次历史里时，区分回滚和分支分叉；分叉时算出多发的包。
+- English: Registered WP-REL-007; diverged releases will no longer be recorded with zero packages.
+
 ## 2026-12-25 — WP-REL-006 review → done
 
 - #46 已合并到 main，助手流水线每次发布都取 main 上的脚本，合并即生效。
