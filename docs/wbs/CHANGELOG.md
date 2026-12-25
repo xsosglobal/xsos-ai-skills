@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 2026-12-25 — WP-REL-007 从不同分支出版本时不再漏记（实现），in_progress → review
+
+- 两个版本各在一条分支上时，算出这次多发的包；回滚仍记 0 个包；没有共同历史时告警。
+- English: Diverged releases now record their new packages; rollbacks still record none.
+
 ## 2026-12-25 — 立包 WP-REL-007 发布登记：从不同分支出版本时不再漏记
 
 - 上次版本不在这次历史里时，区分回滚和分支分叉；分叉时算出多发的包。

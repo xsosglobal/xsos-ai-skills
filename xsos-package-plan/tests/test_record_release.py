@@ -179,6 +179,49 @@ class RecordReleaseTest(Base):
         self.assertEqual(Fake.posts[-1]["packages"], [])
         self.assertIn("回滚", json.loads(out)["note"])
 
+    def diverge(self):
+        """主线发过 BE-400；发布分支摘走 BE-401 出了版本；主线又合了 BE-401、BE-402。返回 (发布分支版本, 主线版本)。"""
+        start = self.commit("feat(WP-BE-400): a", {"a": "1"})
+        pick = self.commit("feat(WP-BE-401): b", {"b": "1"})
+        main = self.commit("feat(WP-BE-402): c", {"c": "1"})
+        sh(self.repo, "git", "checkout", "-qb", "release/x", start)
+        self.commit("chore: 版本号", {"v": "1"})
+        sh(self.repo, "git", "cherry-pick", pick)
+        return sh(self.repo, "git", "rev-parse", "HEAD"), main
+
+    def test_diverged_release_counts_new_packages(self):
+        side, main = self.diverge()
+        Fake.latest = {"version": side}
+        code, out, err = self.run_("--env", "production", "--version", main)
+        self.assertEqual(code, 0, err)
+        self.assertIn("WP-BE-402", Fake.posts[-1]["packages"])
+        self.assertIn("不在同一条分支", json.loads(out)["note"])
+
+    def test_diverged_release_skips_already_shipped(self):
+        """BE-400 在共同历史里、BE-401 已从发布分支发过，都不再记。"""
+        side, main = self.diverge()
+        Fake.latest = {"version": side}
+        self.run_("--env", "production", "--version", main)
+        self.assertEqual(Fake.posts[-1]["packages"], ["WP-BE-402"])
+
+    def test_rollback_to_diverged_known_version(self):
+        side, main = self.diverge()
+        packages, note, warning = record_release.packages_since(self.repo, side, main, "", {side, main})
+        self.assertEqual((packages, warning), ([], ""))
+        self.assertIn("回滚", note)
+
+    def test_unrelated_history_warns(self):
+        main = self.commit("feat(WP-BE-400): a", {"a": "1"})
+        sh(self.repo, "git", "checkout", "-q", "--orphan", "other")
+        other = self.commit("feat(WP-BE-401): b", {"b": "1"})
+        for prev in (other, "0" * 40):
+            with self.subTest(prev=prev):
+                Fake.latest = {"version": prev}
+                code, out, err = self.run_("--env", "production", "--version", main)
+                self.assertEqual(code, 0, err)
+                self.assertEqual(Fake.posts[-1]["packages"], [])
+                self.assertIn("::warning::", err)
+
     def test_merge_pr_subjects_from_release_branch(self):
         """发布分支 cherry-pick -m 1 过来的合并提交：标题是 Merge pull request，包号只在分支名里。"""
         Fake.latest = {"version": self.base}
