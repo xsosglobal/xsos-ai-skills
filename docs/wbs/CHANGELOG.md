@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 2026-12-29 — WP-QA-003 立包：新立的包必须写所属任务，状态 todo
+
+- 来源：内部：产品负责人 2026-12-29 定「按任务」要做，先把包和任务关联起来。
+- 替代已取消的 dsh-delivery WP-INTEG-044；开关等任务清单上生产后逐个仓库启用。
+- English: Register WP-QA-003: new packages must name their task.
+
 ## 2026-12-25 — WP-REL-007 review → done
 
 - #49 已合并生效；用它把助手 v0.0.42～v0.0.61 漏记的 29 个包按真实上线时间补登进两本生产账本，逐条核对一致。

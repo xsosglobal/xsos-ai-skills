@@ -1,5 +1,32 @@
 # Acceptance
 
+## AC-QA-003 新立的包必须写所属任务（CI 拦截）
+
+中文：
+
+- spec 带 task 时，需求章节多一行「- 所属任务：T-0001」，紧跟在来源后面（测试：test_task_line_written）
+- 开关打开时 spec 缺 task 或格式不对，拒绝写入且文件不变（测试：test_task_required_when_enabled）
+- 开关打开时，PR 新增的包没写所属任务，检查失败并给出要补的写法（测试：test_new_package_without_task_fails）
+- 目标分支已有的包没写，不报错（测试：test_existing_package_ignored）
+- PR 里删掉开关文件，仍然拦（测试：test_switch_removed_in_pr_still_blocks）
+- 没开开关的仓库只提示，退出码 0（测试：test_disabled_only_warns）
+- 范围不合法或 git 出错时检查失败，不放行（测试：test_git_error_fails）
+
+English:
+
+- The task line is written right after the source line.
+- With the switch on, a missing or malformed task is refused and files stay unchanged.
+- With the switch on, a new package without a task fails the check with the line to add.
+- Existing packages are ignored.
+- Removing the switch in the same pull request does not bypass the check.
+- Without the switch the check only warns.
+- Invalid ranges and git errors fail the check.
+
+Verification:
+
+- xsos-wbs-author/tests/test_add_work_package_task.py test_task_line_written、test_task_required_when_enabled
+- xsos-wbs-pack/tests/test_check_package_task.py test_new_package_without_task_fails、test_existing_package_ignored、test_switch_removed_in_pr_still_blocks、test_disabled_only_warns、test_git_error_fails
+
 ## AC-QA-002 模块变化日志检查（改了代码必须改根目录 CHANGELOG.md）
 
 中文：
