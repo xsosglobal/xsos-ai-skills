@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 2026-12-29 — 没做完的包补写所属任务，状态不变
+
+- 来源：内部：产品负责人 2026-12-29 定，包要挂到任务上（xsos-wbs WP-DATA-002，任务清单见 xsos-wbs docs/wbs/tasks.md）。
+- WP-QA-003 归 T-0004；WP-REL-003 归 T-0005。
+- English: Named the owning task for unfinished packages; no status change.
+
 ## 2026-12-29 — WP-QA-003 立包：新立的包必须写所属任务，状态 todo
 
 - 来源：内部：产品负责人 2026-12-29 定「按任务」要做，先把包和任务关联起来。
