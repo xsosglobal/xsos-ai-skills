@@ -1,5 +1,24 @@
 # Acceptance
 
+## AC-QA-011 打开新包所属任务检查
+
+中文：
+
+- 合到 main 的 PR 里新增的包没写所属任务，检查失败并指出包号（测试：人工）
+- 已有的包没写所属任务，检查照样通过（测试：package-task.yml）
+- 只在合到 main 的 PR 上运行，其他目标分支不触发（测试：人工）
+
+English:
+
+- A new package without an owning task fails the check and is named.
+- Existing packages without an owning task do not fail the check.
+- Pull requests to other branches do not trigger the check.
+
+Verification:
+
+- `.github/workflows/package-task.yml` 本包代码 PR 上运行通过
+- 人工：在临时提交里加一个没写所属任务的包，本机跑检查退出 1；核对流程只对这一个目标分支触发
+
 ## AC-QA-003 新立的包必须写所属任务（CI 拦截）
 
 中文：
