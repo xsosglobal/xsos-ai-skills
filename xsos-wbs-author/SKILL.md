@@ -42,6 +42,8 @@ description: Convert a raw XSOS requirement from a document, screenshot, meeting
 
 - **一个 WBS 包只做一件事。** 验收条目都围绕同一个功能；标题里用「、」「和」「与」并列了几个动作，通常就是几件事。
 - **owner 只写一个负责人；提出人、协作人写在需求章节里**（顾昊 2026-10-20 定）：spec 可带 `proposer`（谁发现或提出，常是业务同事或联调的前端，不要求在 `OWNERS.md` 登记）和 `collaborators`（还有谁一起做或验收，最多 3 人，不写负责人本人），分别写成「来源：」下面的「提出人：」「协作人：」两行，多人用顿号分隔。自己发现的 BUG 没有反馈时，来源写「内部：<谁哪天发现了什么>」，提出人写发现的人。
+- **每个包写明所属任务**（2026-12-30 定）：spec 带 `task`（如 `T-0004`），脚本写进需求章节「- 所属任务：」行。这是唯一的标准位置，写在 `02-wbs.md` 的 scope 里不算。清单在 xsos-wbs 仓库 `docs/wbs/tasks.md`；拿不准归哪个就问产品负责人，不要编。仓库有 `docs/wbs/package-task.enabled` 时缺了会拒绝写入，合并前由 `check_package_task.py` 再查一次。
+- **不要跳过脚本手改 `02-wbs.md` 立包**：手改容易漏掉需求章节，开了开关的仓库合并时会被拦。
 - **一个需求或 BUG 含几件事，就拆成几个包，** 每个包的「来源：」行写**同一个** `BUG-`/`REQ-` 编号，反查时能一次找全。
 - **只交付了一部分时拆包，不设「部分完成」状态：** 已交付的部分收窄为原包（发布后标 `done`），剩余拆成新包，新包「来源：」行写原来的 BUG/REQ 编号并注明「拆自 WP-XX-NNN」。
 - `add_work_package.py` 发现标题并列多个动作、或验收超过 8 条时会提示（不拒绝写入），validator 对未完工的包给出同样的警告。拆不拆由人决定，但要有理由。
@@ -103,7 +105,7 @@ JSON
 | 文件 | 写什么 |
 |---|---|
 | `02-wbs.md` 一行 | `wp_id` `title_cn` `title_en` `type` `owner` `status` `depends_on` `scope` `non_goals` `acceptance_ref` `outputs` |
-| `01-requirements.md` 一节 `## WP-… 标题` | 来源（谁、哪天、因为什么提出）与业务口径；spec 的 `requirements` |
+| `01-requirements.md` 一节 `## WP-… 标题` | 来源（谁、哪天、因为什么提出）、所属任务与业务口径；spec 的 `source`、`task`、`requirements` |
 | `06-acceptance.md` 一节 `## AC-… 标题` | `中文：` / `English:` / `Verification:` 三段；spec 的 `acceptance` / `acceptance_en` / `verification` |
 
 传了 `changelog` 时另写 `CHANGELOG.md`。各字段的要求：

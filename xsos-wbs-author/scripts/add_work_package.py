@@ -756,6 +756,25 @@ def source_line(value) -> str:
         "没有对应反馈或需求时写「内部：<原因>」（至少 4 个字）。不知道编号就问人，不要编。")
 
 
+# 所属任务（WP-QA-003）：写进需求章节，紧跟来源。写法与 xsos-wbs-pack/scripts/check_package_task.py 一致，
+# 任务清单在 xsos-wbs 仓库 docs/wbs/tasks.md。仓库放了开关文件就必填，没放只在体检里提醒。
+TASK_SWITCH = "package-task.enabled"
+TASK_ID_RE = re.compile(r"T-(?:0\d{3}|[1-9]\d{3,8})")
+TASK_HINT = ("spec 的 task 写所属任务编号，例如 T-0004（清单在 xsos-wbs 仓库 docs/wbs/tasks.md，"
+             "玄枢任务中心「按任务」也能看到）；没有合适的任务先问产品负责人，不要编")
+
+
+def task_line(value, required: bool) -> str:
+    if value in (None, ""):
+        if required:
+            raise SpecError(f"缺所属任务。{TASK_HINT}")
+        return ""
+    text = value.strip() if isinstance(value, str) else ""
+    if not TASK_ID_RE.fullmatch(text) or not int(text[2:]):
+        raise SpecError(f"task「{value}」不是任务编号。{TASK_HINT}")
+    return f"- 所属任务：{text}\n"
+
+
 # 与 validate_wbs_pack.py 的 check_people 同一套规则（两边一起改）：可选，
 # 人名用顿号分隔，最多 3 人不重复；协作人不写负责人本人。
 PEOPLE_MAX = 3
@@ -1326,6 +1345,7 @@ def build(pack: Path, spec: dict, ledger: "IdLedger | None" = None) -> tuple[dic
                 missing.append(field)
     if missing:
         raise SpecError("spec 缺字段: " + ", ".join(missing))
+    owning_task = task_line(spec.get("task"), (pack / TASK_SWITCH).exists())
 
     acceptance_owner = str(spec.get("acceptance_owner") or spec.get("owner") or "").strip()
     if schema == 2:
@@ -1438,7 +1458,7 @@ def build(pack: Path, spec: dict, ledger: "IdLedger | None" = None) -> tuple[dic
         new_wbs_text = insert_wbs_row(wbs_text, row, wbs_path)
         new_req_text = insert_after_document_title(
             req_path.read_text(encoding="utf-8"),
-            f"## {wp_id} {title}\n\n" + source_line(spec["source"])
+            f"## {wp_id} {title}\n\n" + source_line(spec["source"]) + owning_task
             + people_line("提出人", spec.get("proposer"), str(spec["owner"]).strip())
             + people_line("协作人", spec.get("collaborators"), str(spec["owner"]).strip())
             + bullets(spec["requirements"], "requirements"), req_path)
@@ -1514,6 +1534,7 @@ def build(pack: Path, spec: dict, ledger: "IdLedger | None" = None) -> tuple[dic
             f"## {wp_id} {title}\n\n"
             f"- requirement_refs: `{', '.join(requirement_refs)}`\n"
             f"- source_refs: `{', '.join(source_ids)}`\n"
+            f"{owning_task}"
             f"- delivery_target: `{target}`\n"
             f"- delivery_counted: `{counted}`\n\n"
             f"### 需求约束 / Requirement Constraints\n\n{requirement_lines}",
@@ -1724,6 +1745,8 @@ def review_spec(spec: dict) -> list[str]:
         notes.append("`acceptance_en` 没填——验收只有中文，而仓库里其他包都是 中文 / English / Verification 三段。")
     if not text("outputs"):
         notes.append("`outputs` 没填，会写成默认的「代码, 测试, WBS facts」——确认产出物就是这些。")
+    if not text("task"):
+        notes.append(f"`task` 没填——包不会归到任何任务，任务中心里显示「未归任务」。{TASK_HINT}")
     if not items("requirements"):
         notes.append("`requirements` 没填——01-requirements.md 里不会有这个包的需求段（来源、口径）。")
     if text("depends_on").lower() in ("", "none", "无"):

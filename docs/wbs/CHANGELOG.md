@@ -1,5 +1,12 @@
 # CHANGELOG
 
+## 2026-12-30 — WP-QA-003 新立的包必须写所属任务（实现），todo → review
+
+- 立包脚本 spec 加 task，写进需求章节「来源」后面；开工脚本的任务文件加 owningTask，缺了在取号前停。
+- 新增 check_package_task.py：只查这次新增的包，要有需求章节、来源和一个所属任务，写在 02-wbs 范围里不算。
+- 仓库放了 docs/wbs/package-task.enabled 才拦；各仓库的开关和 CI 另外逐个启用。
+- English: New packages must name their source and owning task in the requirements section; opt-in per repository.
+
 ## 2026-12-29 — 没做完的包补写所属任务，状态不变
 
 - 来源：内部：产品负责人 2026-12-29 定，包要挂到任务上（xsos-wbs WP-DATA-002，任务清单见 xsos-wbs docs/wbs/tasks.md）。

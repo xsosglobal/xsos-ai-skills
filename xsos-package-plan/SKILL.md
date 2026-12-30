@@ -65,6 +65,7 @@ python3 scripts/start_package.py --repo-dir ~/work/gitee/xsos_admin --task task.
 - 取号查五处：集成分支 WBS、远端分支名、远端预留标记 `refs/xsos/wp/*`、PR 标题、本机已有的包；任何一处查不到就停。
 - 往远端推预留标记 `refs/xsos/wp/<包号>` 当全局锁，只有第一个推得上去；被占就顺延。推送前再核对一次锁还是自己的，被抢就换号重写（最多 3 次）。
 - 在独立工作树（默认 `~/.xsos/worktrees/<仓库>-<包号>`）建分支 `feat/<包号>-<简称>`，**主工作目录不动**。
+- 任务文件的 `owningTask` 写这个包归哪个任务（`T-0001`，和方案里的 `task` 不是一回事）；仓库有 `docs/wbs/package-task.enabled` 时必填，缺了在取号之前就停。
 - 写包调用 `xsos-wbs-author/scripts/add_work_package.py`，体检不过整体回滚；来源行写「REQ-… 任务 n」，看板靠它把任务和包对上。
 - 提交、推送、开**草稿 PR** 占号；代码写完再转正式 PR。
 - 每步输出一行 JSON；失败停在那一步，**再跑一次从断处继续**，不会重复建包（状态在 `~/.xsos/package-start/`）。

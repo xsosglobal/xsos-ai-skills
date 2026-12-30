@@ -39,10 +39,13 @@
   "source": "REQ-7F3A92C1D0B4",
   "taskIndex": 1,
   "proposer": "卢宗康",
+  "owningTask": "T-0004",
   "summary": {"title": "…", "problem": "…", "evidence": []},
   "task": { "…": "同上面 tasks 里的一项；可加 series（包号中段，如 UI）、titleEn、outputs" }
 }
 ```
+
+`owningTask` 是这个包归哪个任务（清单在 xsos-wbs 仓库 `docs/wbs/tasks.md`），也可以写在 `task` 里面；仓库有 `docs/wbs/package-task.enabled` 时必填。
 
 ## 缺项（plan_check.py）
 

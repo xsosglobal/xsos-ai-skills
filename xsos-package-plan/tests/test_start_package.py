@@ -106,6 +106,31 @@ class StartPackageTest(unittest.TestCase):
     def remote_refs(self):
         return sh(self.origin, "git", "for-each-ref", "--format=%(refname)")
 
+    def enable_task_switch(self):
+        seed = self.tmp / "switch"
+        sh(self.tmp, "git", "clone", "-q", "-b", "develop", str(self.origin), str(seed))
+        (seed / "docs/wbs/package-task.enabled").write_text("")
+        sh(seed, "git", "add", ".")
+        sh(seed, "git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "switch")
+        sh(seed, "git", "push", "-q", "origin", "develop")
+
+    def test_missing_owning_task_stops_before_number(self):
+        """WP-QA-003：开关打开又没写所属任务，取号前就停，不留预留标记。"""
+        self.enable_task_switch()
+        code, events = self.start()
+        self.assertEqual(code, 1)
+        self.assertEqual(events[-1]["step"], "fetch")
+        self.assertIn("owningTask", events[-1]["error"])
+        self.assertNotIn("refs/xsos/wp/", self.remote_refs())
+
+    def test_owning_task_written(self):
+        self.enable_task_switch()
+        self.task.write_text(json.dumps({**TASK, "owningTask": "T-0002"}, ensure_ascii=False))
+        code, events = self.start()
+        self.assertEqual(code, 0, events)
+        text = (Path(events[-1]["worktree"]) / "docs/wbs/01-requirements.md").read_text(encoding="utf-8")
+        self.assertIn("- 所属任务：T-0002\n", text)
+
     def test_next_id_takes_max_of_all_sources(self):
         """S2：集成分支、远端分支、预留标记、PR 标题、本机五处取最大 +1。"""
         sh(self.repo, "git", "push", "-q", "origin", "develop:refs/heads/feat/WP-BE-007-x")
