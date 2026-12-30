@@ -5,26 +5,24 @@
 已经发到测试、发到生产，只能猜分支。这里在每次发布的最后一步，按提交里的
 `Work-Package: WP-…` 尾注、`feat(WP-…)` / `release(WP-…,WP-…)` 标题，以及
 `Merge pull request #N from owner/feature/WP-…` 合并标题里分支名带的包号，算出
-「这次比上次多发出去的包」，登记到需求讨论（POST /releases），所有人的看板、会话卡片、
-需求与 BUG 都读这一份。
+「这次比上次多发出去的包」，登记到 WBS 中心（POST /ledger/releases），看板与任务中心都读这一份。
+「上次」用同一把钥匙从 WBS 中心读（GET /ledger/releases/latest，多应用仓库按应用分开）。
 
 计入规则（WP-REL-001）：
 - 一个包算「这次上线」，要区间里有带它包号的提交，且这些提交改了 docs/wbs 以外的文件；
   只改 docs/wbs 的立包、改状态提交不算。合并提交按它对第一个父提交的改动算。
 - 多应用仓库（仓库名表里 multiApp，如 xsos-apps）必须带 --app <应用名>，只算改了 apps/<应用名>/ 下文件的提交；
-  不带 --app、应用目录不存在都退出 1，两边都不写。
+  不带 --app、应用目录不存在都退出 1，不登记。
 - 上线时间用 --deployed-at（带时区，换成 UTC）；手动登记必填；流水线（GitHub Actions、XSOS_RELEASE_PIPELINE=1、
   门户与玄枢的发布脚本）不传就取运行时刻并提示；晚于当前 5 分钟以上退出 1。
-- 第一次登记（需求讨论里没有上次）只记版本，包清单为空。
+- 第一次登记（WBS 中心里没有上次）只记版本，包清单为空。
 - 仓库名统一为 GitHub 仓库名：先查仓库名表（别名 → 标准名），查不到按 git 远端，仍得不到退出 1。
 
 只说明「发到哪了」，不改 02-wbs 的 status、不判 done（done 仍按上生产时的基线比对）。
-登记失败只告警、退出码 0，不让发布失败（加 --strict 才会失败）。参数不对（见上）退出 1，两边都不写。
-
-双写（WP-REL-002）：需求讨论写完后，把同一份登记（版本、包清单、上线时间）再写 WBS 中心
-POST /ledger/releases。WBS 中心是新账本，双写期间只做核对：它的任何失败都只醒目告警、
-不挡需求讨论登记、不改退出码（--strict 只管需求讨论）。每次结果追加一行到本机记录供比对。
-退出码：0 发布照常；1 加了 --strict 且需求讨论登记失败，或参数不对（两边都没写）；2 参数格式错。
+登记失败（没有钥匙、读不到上次、连不上、4xx、5xx）只告警、退出码 0，不让发布失败；加 --strict 才退出 1。
+同一版本重跑时沿用已登记的包清单与上线时间，WBS 中心幂等重放。退回到以前登记过的版本时，WBS 中心不改已有记录、
+返回 409，按登记失败告警。
+退出码：0 发布照常；1 加了 --strict 且登记失败，或参数不对（没登记）；2 参数格式错。
 
 先推快照（WP-REL-005）：写 WBS 中心发布之前，用同一把钥匙把本次发布提交的 docs/wbs 推成快照
 POST /ledger/snapshots，刚立的包马上发布也不会因「快照里还没立包」被 422。只在提交位于本机
@@ -38,13 +36,10 @@ validate_wbs_pack.py 的结果。推快照的任何失败只告警，照样写�
     record_release.py --repo-dir ~/work/gitee/xsos-apps --app deviation-request --env test --version <sha> --deployed-at …
     record_release.py --repo-dir . --env production --version <sha> --dry-run
 环境变量:
-    XSOS_DISCUSSION_URL   需求讨论接口根地址，默认 https://platform.szsyforging.com/api/v1/discussion
-    XSOS_RELEASE_KEY      发布登记密钥（Bearer），由产品负责人配置到各仓库 CI secret / 发布机
     XSOS_WBS_URL          WBS 中心接口根地址，默认生产 https://platform.szsyforging.com/api/v1/discussion/wbs-center
                           （写测试站时设为 https://platform-test.szsyforging.com/api/v1/discussion/wbs-center）
     XSOS_WBS_KEY          WBS 中心写入钥匙（每个仓库一把）；没有就读 XSOS_WBS_KEY_FILE，
                           默认 ~/.xsos/wbs-center/<仓库标准名>.key（权限必须 600）
-    XSOS_DUAL_WRITE_LOG   双写本机记录，默认 ~/.xsos/wbs-center/dual-write.jsonl
     XSOS_RELEASE_PIPELINE 设为 1 表示由发布流水线调用（不传 --deployed-at 时取运行时刻）
 """
 from __future__ import annotations
@@ -65,13 +60,14 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import repo_names  # noqa: E402  同目录的仓库名表
 
-DEFAULT_URL = "https://platform.szsyforging.com/api/v1/discussion"
-# 双写目标缺省是 WBS 中心生产账本（xsos-wbs WP-OPS-004 已上生产；WP-REL-004 改）；要写测试站时设 XSOS_WBS_URL。
+# 缺省是 WBS 中心生产账本；要写测试站时设 XSOS_WBS_URL。
 DEFAULT_WBS_URL = "https://platform.szsyforging.com/api/v1/discussion/wbs-center"
-WBS_TIMEOUT = 10
+WBS_TIMEOUT = 20
 WBS_DIR = Path.home() / ".xsos" / "wbs-center"
-WBS_FAIL = "::warning::WBS 中心双写失败（不影响发布与需求讨论登记）"
-SNAP_FAIL = "::warning::WBS 中心推快照失败（不影响发布与需求讨论登记）"
+REC_FAIL = "::warning::发布登记失败（不影响发布）"
+SNAP_FAIL = "::warning::WBS 中心推快照失败（不影响发布）"
+# WBS 中心「这个仓库这个环境还没有发布」的 404 说明；地址配错也是 404，要靠它分开，免得误当第一次登记。
+NO_RELEASE = "还没有发布记录"
 SNAPSHOT_TIMEOUT = 30
 SNAPSHOT_BRANCHES = ("develop", "main")  # 同时在两个上时 develop 优先
 SNAPSHOT_FALLBACK = ("master",)  # 远端既没有 develop 也没有 main 时才认（WP-REL-006，如 xsos-iot-agent）
@@ -91,7 +87,7 @@ class LedgerError(Exception):
 
 
 class ConfigError(Exception):
-    """参数或环境不对（仓库名、应用、上线时间）：两边都不写，退出 1。"""
+    """参数或环境不对（仓库名、应用、上线时间）：不登记，退出 1。"""
 
 
 def git(repo: Path, *args: str) -> str:
@@ -176,19 +172,18 @@ def parse_time(text: str) -> datetime.datetime:
     return at.astimezone(datetime.timezone.utc)
 
 
-def deployed_at(args, now: datetime.datetime) -> tuple[str, str]:
-    """(上线时间 UTC 字符串, 提示)。手动登记必填；流水线不传取运行时刻；不许晚于当前 5 分钟以上。"""
-    fmt = "%Y-%m-%dT%H:%M:%SZ"
+def deployed_at(args, now: datetime.datetime) -> tuple[int, str]:
+    """(上线时间 UTC 毫秒，精确到秒, 提示)。手动登记必填；流水线不传取运行时刻；不许晚于当前 5 分钟以上。"""
     if args.deployed_at:
         at = parse_time(args.deployed_at)
         if at > now + FUTURE_SLACK:
             raise ConfigError(f"--deployed-at {args.deployed_at} 晚于当前时间 5 分钟以上，上线时间不能在将来")
-        return at.strftime(fmt), ""
+        return int(at.timestamp()) * 1000, ""
     caller = pipeline_caller()
     if caller:
-        return now.strftime(fmt), f"没传 --deployed-at，上线时间取运行时刻（{caller}）；流水线最好传切换完成时间"
+        return int(now.timestamp()) * 1000, f"没传 --deployed-at，上线时间取运行时刻（{caller}）；流水线最好传切换完成时间"
     if args.dry_run:
-        return now.strftime(fmt), "没传 --deployed-at，预演按运行时刻；真登记时手动运行必须给"
+        return int(now.timestamp()) * 1000, "没传 --deployed-at，预演按运行时刻；真登记时手动运行必须给"
     raise ConfigError("手动登记要给 --deployed-at（真实切换完成时间，带时区，如 2026-12-17T10:30:00+08:00）；"
                       "流水线里（GitHub Actions 或 XSOS_RELEASE_PIPELINE=1）不传才取运行时刻")
 
@@ -247,15 +242,15 @@ def packages_between(repo: Path, previous: str, version: str, app: str = "") -> 
     return sorted(found)
 
 
-def packages_since(repo: Path, prev: str, version: str, app: str, known: set[str]) -> tuple[list[str], str, str]:
-    """比上次登记的版本多发出去的包：(包清单, 说明, 告警)。known 是这个环境以前登记过的版本。"""
+def packages_since(repo: Path, prev: str, version: str, app: str) -> tuple[list[str], str, str]:
+    """比上次登记的版本多发出去的包：(包清单, 说明, 告警)。"""
     def ancestor(a: str, b: str) -> bool:
         return _git_ok(repo, "merge-base", "--is-ancestor", a, b).returncode == 0
 
     suffix = f"（只算 apps/{app}/）" if app else ""
     if ancestor(prev, version):
         return packages_between(repo, prev, version, app), f"比上次 {prev[:8]} 多发出去的包{suffix}", ""
-    if ancestor(version, prev) or version in known:
+    if ancestor(version, prev):
         return [], f"上次登记的 {prev[:8]} 不在这次版本的历史里（回滚），只登记版本", ""
     if _git_ok(repo, "merge-base", prev, version).returncode != 0:
         note = f"上次登记的 {prev[:8]} 本机没有、或和这次版本没有共同历史，算不出包，只登记版本"
@@ -266,29 +261,9 @@ def packages_since(repo: Path, prev: str, version: str, app: str, known: set[str
     return sorted(ours), f"比上次 {prev[:8]} 多发出去的包（两个版本不在同一条分支上）{suffix}", ""
 
 
-def http(method: str, url: str, key: str, body: dict | None = None):
-    data = json.dumps(body, ensure_ascii=False).encode() if body is not None else None
-    req = urllib.request.Request(url, data=data, method=method, headers={
-        "Accept": "application/json", "Authorization": f"Bearer {key}",
-        **({"Content-Type": "application/json"} if data else {})})
-    try:
-        with urllib.request.urlopen(req, timeout=20) as r:
-            return json.loads(r.read() or b"{}")
-    except urllib.error.HTTPError as e:
-        raise LedgerError(f"需求讨论返回 {e.code}：{e.read()[:200].decode(errors='replace')}")
-    except (urllib.error.URLError, TimeoutError) as e:
-        raise LedgerError(f"连不上需求讨论：{e}")
-
-
-def previous_releases(base: str, key: str, repo: str, env: str) -> list[dict]:
-    """需求讨论里这个仓库这个环境最近的登记，新的在前（没有返回空列表）。"""
-    q = urllib.parse.urlencode({"repo": repo, "environment": env})
-    return [i for i in (http("GET", f"{base}/releases?{q}", key).get("items") or []) if isinstance(i, dict)]
-
-
-def plan(args) -> tuple[dict, str, str, str, str, list[str]]:
-    """算出这次要登记的内容：(需求讨论请求体, 应用名, 说明, 需求讨论地址, 发布密钥, 提示)。
-    参数不对抛 ConfigError（两边都不写、退出 1）；算不出来抛 LedgerError。"""
+def plan(args) -> tuple[dict, str, str, list[str]]:
+    """算出这次要登记的内容：(WBS 中心请求体, 钥匙, 说明, 提示)。
+    参数不对抛 ConfigError（退出 1）；没有钥匙、读不到上次、算不出来抛 LedgerError。都不登记。"""
     repo = Path(args.repo_dir).resolve()
     version = git(repo, "rev-parse", args.version).strip()
     notices: list[str] = []
@@ -297,41 +272,32 @@ def plan(args) -> tuple[dict, str, str, str, str, list[str]]:
     app = check_app(repo, version, name, args.app)
     deployed, hint = deployed_at(args, datetime.datetime.now(datetime.timezone.utc))
     notices += [hint] if hint else []
-    base = (args.url or os.environ.get("XSOS_DISCUSSION_URL") or DEFAULT_URL).rstrip("/")
-    key = os.environ.get("XSOS_RELEASE_KEY", "")
-    if not key and not args.dry_run:
-        raise LedgerError("没有发布登记密钥（XSOS_RELEASE_KEY）")
-    items = [] if args.dry_run and not key else previous_releases(base, key, name, args.env)
-    known = set() if app else {str(i.get("version", "")) for i in items}  # 多应用的登记不分应用，不能拿来判断回滚
-    if app:
-        # 需求讨论不分应用：同一版本可能是别的应用刚登记的，往前找一条不同版本的当「上次」。
-        items = [i for i in items if str(i.get("version", "")) != version]
-    last = items[0] if items else {}
-    prev = str(last.get("version", ""))
+    key, why = wbs_key(name)
+    if key:
+        last = previous_release(key, name, app, args.env)
+    elif args.dry_run:
+        last = {}
+        notices.append(f"{why}，预演查不到上次登记，包清单按第一次算")
+    else:
+        raise LedgerError(why)
+    prev = last.get("version", "")
     if prev and prev == version:
-        # 同一版本重跑：沿用已登记的包清单与上线时间，两边都是幂等重放。
-        packages = sorted(str(p) for p in (last.get("packages") or []))
-        deployed = str(last.get("deployedAt") or deployed)
+        # 同一版本重跑：沿用已登记的包清单与上线时间，幂等重放。历史导入的底子（baseline）不是一次真实上线，只记版本。
+        packages = [] if last.get("baseline") else sorted(last["packages"])
+        deployed = last["deployed_at_ms"]
         note = f"{version[:8]} 已登记过，沿用当时的包清单与上线时间（重跑）"
     elif prev:
-        packages, note, hint = packages_since(repo, prev, version, app, known)
+        packages, note, hint = packages_since(repo, prev, version, app)
         notices += [hint] if hint else []
     else:
         packages, note = [], "第一次登记，只记版本（不按 02-wbs 全部算）"
-    # 需求讨论接口不收 app 字段（未知字段一律 400），应用名只写 WBS 中心、标准输出与本机记录。
-    body = {"repo": name, "environment": args.env, "version": version, "packages": packages, "deployedAt": deployed}
-    return body, app, note, base, key, notices
+    body = {"repo": name, "environment": args.env, "version": version, "deployed_at_ms": deployed, "packages": packages}
+    if app:  # 多应用仓库带应用名；单应用仓库不带（WBS 中心对单应用仓库带 app 会 400）
+        body["app"] = app
+    return body, key, note, notices
 
 
-# ---------- WBS 中心（双写，WP-REL-002） ----------
-
-def canonical_repo(name: str) -> str:
-    """WBS 中心只认 GitHub 仓库名：经仓库名表把别名（xsos_admin 等）换成标准名，表里没有的原样。"""
-    try:
-        return repo_names.lookup(name)["repo"]
-    except Exception:  # 名称表坏了不该挡登记
-        return name
-
+# ---------- WBS 中心 ----------
 
 def wbs_key(repo: str) -> tuple[str, str]:
     """(钥匙, 没有钥匙时的原因)。先环境变量，再本机 600 文件；钥匙本身不进任何输出。"""
@@ -340,23 +306,14 @@ def wbs_key(repo: str) -> tuple[str, str]:
         return key, ""
     path = Path(os.environ.get("XSOS_WBS_KEY_FILE") or WBS_DIR / f"{repo}.key").expanduser()
     if not path.is_file():
-        return "", f"WBS 中心没配钥匙（XSOS_WBS_KEY 或 {path}），本次只写需求讨论"
+        return "", f"没有 WBS 中心钥匙（XSOS_WBS_KEY 或 {path}）"
     if path.stat().st_mode & 0o077:
-        return "", f"WBS 中心钥匙文件 {path} 权限太宽（要 600），没读，本次只写需求讨论"
+        return "", f"WBS 中心钥匙文件 {path} 权限太宽（要 600），没读"
     try:
         key = path.read_text(encoding="utf-8").strip()
     except OSError as e:
-        return "", f"WBS 中心钥匙文件 {path} 读不了（{e.strerror}），本次只写需求讨论"
-    return key, "" if key else f"WBS 中心钥匙文件 {path} 是空的，本次只写需求讨论"
-
-
-def wbs_body(body: dict, app: str = "") -> dict:
-    at = datetime.datetime.strptime(body["deployedAt"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
-    out = {"repo": canonical_repo(body["repo"]), "environment": body["environment"], "version": body["version"],
-           "deployed_at_ms": int(at.timestamp() * 1000), "packages": body["packages"]}
-    if app:  # 多应用仓库带应用名；单应用仓库不带（WBS 中心对单应用仓库带 app 会 400）
-        out["app"] = app
-    return out
+        return "", f"WBS 中心钥匙文件 {path} 读不了（{e.strerror}）"
+    return key, "" if key else f"WBS 中心钥匙文件 {path} 是空的"
 
 
 def wbs_reason(code: int, data: dict) -> str:
@@ -370,12 +327,14 @@ def wbs_reason(code: int, data: dict) -> str:
     return reason
 
 
-def wbs_post(path: str, payload: dict, key: str, timeout: int) -> tuple[int, dict, str]:
-    """POST 到 WBS 中心：(状态码, 返回体, 连不上时的原因)。从不抛异常，钥匙不进返回值。"""
+def wbs_request(method: str, path: str, key: str, timeout: int, payload: dict | None = None) -> tuple[int, dict, str]:
+    """请求 WBS 中心：(状态码, 返回体, 连不上时的原因)。从不抛异常，钥匙不进返回值。"""
     url = (os.environ.get("XSOS_WBS_URL") or DEFAULT_WBS_URL).rstrip("/") + path
-    req = urllib.request.Request(url, data=json.dumps(payload, ensure_ascii=False).encode(), method="POST", headers={
-        "Accept": "application/json", "Content-Type": "application/json", "Authorization": f"Bearer {key}"})
+    data = json.dumps(payload, ensure_ascii=False).encode() if payload is not None else None
     try:
+        req = urllib.request.Request(url, data=data, method=method, headers={
+            "Accept": "application/json", "Authorization": f"Bearer {key}",
+            **({"Content-Type": "application/json"} if data else {})})
         with urllib.request.urlopen(req, timeout=timeout) as r:
             code, raw = r.status, r.read()
     except urllib.error.HTTPError as e:
@@ -388,6 +347,23 @@ def wbs_post(path: str, payload: dict, key: str, timeout: int) -> tuple[int, dic
     except ValueError:
         data = {}
     return code, data, ""
+
+
+def previous_release(key: str, repo: str, app: str, env: str) -> dict:
+    """WBS 中心里这个仓库（多应用仓库：这个应用）这个环境最近一次发布；还没有发布返回空字典。
+    读不到抛 LedgerError：不知道上次就算不出包，不能当成第一次登记。"""
+    q = urllib.parse.urlencode({"repo": repo, "environment": env, **({"app": app} if app else {})})
+    code, data, err = wbs_request("GET", f"/ledger/releases/latest?{q}", key, WBS_TIMEOUT)
+    if err:
+        raise LedgerError(f"读不到上次登记：{err}")
+    if code == 404 and NO_RELEASE in str(data.get("error", "")):
+        return {}
+    if code != 200:
+        raise LedgerError(f"读不到上次登记：HTTP {code} {wbs_reason(code, data)}")
+    if not (isinstance(data.get("version"), str) and data["version"] and isinstance(data.get("packages"), list)
+            and isinstance(data.get("deployed_at_ms"), int)):
+        raise LedgerError("读不到上次登记：WBS 中心返回格式不对")
+    return data
 
 
 # ---------- 先推快照（WP-REL-005） ----------
@@ -476,15 +452,11 @@ def build_snapshot(repo: Path, name: str, branch: str, commit: str) -> tuple[dic
     return body, hint
 
 
-def push_snapshot(repo_dir: str, body: dict, dry_run: bool) -> dict:
+def push_snapshot(repo_dir: str, body: dict, key: str, dry_run: bool) -> dict:
     """写发布之前把本次发布提交的 docs/wbs 推成快照。从不抛异常：结果在返回值里
-    （status=ok/existing/skipped/failed/dry_run；quiet=True 表示原因已由写发布一步提示，不重复打印）。"""
-    repo, name, version = Path(repo_dir).resolve(), canonical_repo(body["repo"]), body["version"]
+    （status=ok/existing/skipped/failed/dry_run）。"""
+    repo, name, version = Path(repo_dir).resolve(), body["repo"], body["version"]
     out: dict = {"repo": name}
-    if not dry_run:
-        key, why = wbs_key(name)
-        if not key:
-            return {**out, "status": "skipped", "reason": why, "quiet": True}
     branch, commit, note = snapshot_source(repo, version)
     out.update({"branch": branch, "commit": commit} if branch else {})
     if note:
@@ -500,7 +472,7 @@ def push_snapshot(repo_dir: str, body: dict, dry_run: bool) -> dict:
     if snap is None:
         return {**out, "status": "skipped", "reason": hint}
     out.update({"files": len(snap["files"]), "validation": snap.get("validation", "")})
-    code, data, err = wbs_post("/ledger/snapshots", snap, key, SNAPSHOT_TIMEOUT)
+    code, data, err = wbs_request("POST", "/ledger/snapshots", key, SNAPSHOT_TIMEOUT, snap)
     if err:
         return {**out, "status": "failed", "code": 0, "reason": err}
     if code == 201:
@@ -519,74 +491,38 @@ def report_snapshot(result: dict) -> None:
         print(f"WBS 中心：已推快照 {result['branch']} {result['commit'][:8]}"
               f"（{'已有，幂等' if status == 'existing' else '新快照'}，{result['files']} 个文件，"
               f"校验 {result.get('validation') or '未记'}）", file=sys.stderr)
-    elif status == "skipped" and not result.get("quiet"):
+    elif status == "skipped":
         print(result["reason"], file=sys.stderr)
     elif status == "failed":
         code = f"HTTP {result['code']}" if result["code"] else "未连上"
         print(f"{SNAP_FAIL}：{code} {result['reason']}；照样写发布", file=sys.stderr)
 
 
-def write_wbs(body: dict, dry_run: bool, app: str = "") -> dict:
-    """把同一份登记写 WBS 中心。从不抛异常：结果放在返回值里（status=ok/existing/skipped/failed/dry_run）。"""
-    out: dict = {"repo": canonical_repo(body["repo"])}
-    try:
-        payload = wbs_body(body, app)
-    except (ValueError, KeyError) as e:
-        return {**out, "status": "failed", "code": 0, "reason": f"上线时间格式不对：{e}"}
-    if dry_run:
-        return {**out, "status": "dry_run", "body": payload}
-    key, why = wbs_key(out["repo"])
-    if not key:
-        return {**out, "status": "skipped", "reason": why}
-    code, data, err = wbs_post("/ledger/releases", payload, key, WBS_TIMEOUT)
+def write_release(body: dict, key: str) -> dict:
+    """写一条发布登记。从不抛异常：结果放在返回值里（status=ok/existing/failed）。"""
+    code, data, err = wbs_request("POST", "/ledger/releases", key, WBS_TIMEOUT, body)
     if err:
-        return {**out, "status": "failed", "code": 0, "reason": err}
+        return {"status": "failed", "code": 0, "reason": err}
     if code == 201:
-        return {**out, "status": "ok", "code": code}
+        return {"status": "ok", "code": code}
     if code == 200 and data.get("existing"):
-        return {**out, "status": "existing", "code": code}
-    result = {**out, "status": "failed", "code": code, "reason": wbs_reason(code, data)}
-    if code == 400 and not body["packages"]:
-        result["emptyPackages"] = True
-    return result
+        return {"status": "existing", "code": code}
+    return {"status": "failed", "code": code, "reason": f"HTTP {code} {wbs_reason(code, data)}"}
 
 
-def report_wbs(result: dict) -> None:
-    status = result["status"]
-    if status in ("ok", "existing"):
-        print(f"WBS 中心：已登记（{'重放，已有' if status == 'existing' else '新记录'}）", file=sys.stderr)
-    elif status == "skipped":
-        print(result["reason"], file=sys.stderr)
-    elif status == "failed" and result.get("emptyPackages"):
-        print(f"WBS 中心暂不收空包清单（等 xsos-wbs WP-FS-005），本次只记在需求讨论：{result['reason']}", file=sys.stderr)
-    elif status == "failed":
-        code = f"HTTP {result['code']}" if result["code"] else "未连上"
-        print(f"{WBS_FAIL}：{code} {result['reason']}", file=sys.stderr)
-
-
-def append_log(entry: dict) -> None:
-    """双写本机记录：一次运行一行 JSON（600），不含钥匙；GitHub Actions 里另写一行步骤摘要。"""
-    path = Path(os.environ.get("XSOS_DUAL_WRITE_LOG") or WBS_DIR / "dual-write.jsonl").expanduser()
-    line = json.dumps(entry, ensure_ascii=False) + "\n"
+def write_summary(args, result: dict, snapshot: dict | None = None) -> None:
+    """GitHub Actions 里写一行步骤摘要；别处不写。"""
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not path:
+        return
+    def part(r: dict) -> str:
+        return r["status"] + (f"（{r['reason']}）" if r.get("reason") else "")
+    target = f"{args.repo or ''}{'/' + args.app if args.app else ''} {args.env} {args.version[:8]}".strip()
     try:
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-        with os.fdopen(fd, "a", encoding="utf-8") as f:
-            f.write(line)
-    except OSError as e:
-        print(f"双写本机记录没写成（{path}：{e.strerror}），不影响登记", file=sys.stderr)
-    summary = os.environ.get("GITHUB_STEP_SUMMARY")
-    if summary:
-        w, s = entry["wbsCenter"], entry.get("wbsSnapshot") or {}
-        snap = (f"，WBS 中心快照 {s['status']}{'（' + s['reason'] + '）' if s.get('reason') else ''}"
-                if s else "")
-        try:
-            with open(summary, "a", encoding="utf-8") as f:
-                f.write(f"- 发布登记 {entry['repo']} {entry['environment']} {str(entry['version'])[:8]}："
-                        f"需求讨论 {entry['legacy']['status']}{snap}，WBS 中心 {w['status']}"
-                        f"{'（' + w['reason'] + '）' if w.get('reason') else ''}\n")
-        except OSError:
-            pass
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(f"- 发布登记 {target}：WBS 中心 {part(result)}{'，快照 ' + part(snapshot) if snapshot else ''}\n")
+    except OSError:
+        pass
 
 
 def main(argv=None) -> int:
@@ -598,52 +534,37 @@ def main(argv=None) -> int:
                     "手动登记必填，流水线不传取运行时刻")
     ap.add_argument("--env", required=True, choices=["test", "production"])
     ap.add_argument("--version", default="HEAD", help="这次发布的提交（默认 HEAD）")
-    ap.add_argument("--url", help=f"需求讨论接口根地址（默认 {DEFAULT_URL}）")
-    ap.add_argument("--dry-run", action="store_true", help="只算出这次的包，两边都不登记")
-    ap.add_argument("--strict", action="store_true", help="需求讨论登记失败时退出码非 0（默认只告警；WBS 中心失败从不改退出码）")
+    ap.add_argument("--dry-run", action="store_true", help="只算出这次的包，不登记（有钥匙时会读上次登记）")
+    ap.add_argument("--strict", action="store_true", help="登记失败时退出码 1（默认只告警；推快照失败从不改退出码）")
     args = ap.parse_args(argv)
-    ran_at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     try:
-        body, app, note, base, key, notices = plan(args)
+        body, key, note, notices = plan(args)
     except ConfigError as e:
-        # 参数不对：不猜、两边都不写，退出 1（不论 --strict）。
-        print(f"::error::发布登记没做（参数不对，需求讨论与 WBS 中心都没写）：{e}", file=sys.stderr)
+        # 参数不对：不猜、不登记，退出 1（不论 --strict）。
+        print(f"::error::发布登记没做（参数不对，没有登记）：{e}", file=sys.stderr)
         return 1
     except LedgerError as e:
-        # 包清单都算不出来：两边都不写（WBS 中心不能凭空登记），记一行供比对。
-        print(f"::warning::发布登记失败（不影响发布）：{e}", file=sys.stderr)
-        append_log({"ranAt": ran_at, "repo": args.repo or "", "environment": args.env, "version": args.version,
-                    "legacy": {"status": "failed", "reason": str(e)[:300]},
-                    "wbsCenter": {"status": "skipped", "reason": "包清单没算出来，WBS 中心也不写"}})
+        print(f"{REC_FAIL}：{e}", file=sys.stderr)
+        write_summary(args, {"status": "failed", "reason": str(e)[:300]})
         return 1 if args.strict else 0
-    legacy: dict = {"status": "dry_run" if args.dry_run else "ok"}
-    if not args.dry_run:
-        try:
-            http("POST", f"{base}/releases", key, body)
-        except LedgerError as e:
-            legacy = {"status": "failed", "reason": str(e)[:300]}
     # 先推快照再写发布（WP-REL-005）：快照失败只告警，照样写发布。
-    snap = push_snapshot(args.repo_dir, body, args.dry_run)
-    snap_out = {k: v for k, v in snap.items() if k != "quiet"}
-    wbs = write_wbs(body, args.dry_run, app)
-    print(json.dumps({**body, **({"app": app} if app else {}), "note": note, "dryRun": args.dry_run,
-                      "wbsSnapshot": snap_out, "wbsCenter": wbs}, ensure_ascii=False))
+    snap = push_snapshot(args.repo_dir, body, key, args.dry_run)
+    result = {"status": "dry_run"} if args.dry_run else write_release(body, key)
+    print(json.dumps({**body, "note": note, "dryRun": args.dry_run, "wbsSnapshot": snap, "wbsCenter": result},
+                     ensure_ascii=False))
     for n in notices:
         print(n, file=sys.stderr)
-    if legacy["status"] == "failed":
-        print(f"::warning::发布登记失败（不影响发布）：{legacy['reason']}", file=sys.stderr)
-    else:
-        print(f"发布登记：{body['repo']}{'/' + app if app else ''} {args.env} {body['version'][:8]} · "
-              f"{len(body['packages'])} 个包（{note}）",
-              file=sys.stderr)
     report_snapshot(snap)
-    report_wbs(wbs)
+    failed = result["status"] == "failed"
+    if failed:
+        print(f"{REC_FAIL}：{result['reason']}", file=sys.stderr)
+    else:
+        done = {"ok": "新记录", "existing": "重放，已有", "dry_run": "预演，没登记"}[result["status"]]
+        print(f"发布登记：{body['repo']}{'/' + args.app if args.app else ''} {args.env} {body['version'][:8]} · "
+              f"{len(body['packages'])} 个包（{note}）· WBS 中心{done}", file=sys.stderr)
     if not args.dry_run:
-        append_log({"ranAt": ran_at, "repo": body["repo"], "canonicalRepo": wbs["repo"], **({"app": app} if app else {}),
-                    "environment": args.env,
-                    "version": body["version"], "packages": len(body["packages"]), "deployedAt": body["deployedAt"],
-                    "legacy": legacy, "wbsSnapshot": snap_out, "wbsCenter": {k: v for k, v in wbs.items() if k != "body"}})
-    return 1 if legacy["status"] == "failed" and args.strict else 0
+        write_summary(args, result, snap)
+    return 1 if failed and args.strict else 0
 
 
 if __name__ == "__main__":

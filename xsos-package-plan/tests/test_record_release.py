@@ -1,5 +1,5 @@
-"""发布登记脚本（record_release.py）的测试——对应基线 S9、WP-REL-002 双写与 WP-REL-001 计入规则。
-用本地假的需求讨论与 WBS 中心接口，不联网。"""
+"""发布登记脚本（record_release.py）的测试——对应基线 S9、WP-REL-001 计入规则、WP-REL-003 只写 WBS 中心。
+用本地假的 WBS 中心接口，不联网。"""
 import datetime
 import json
 import os
@@ -13,6 +13,7 @@ import importlib.util
 import re
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import parse_qs, urlparse
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "record_release.py"
 _spec = importlib.util.spec_from_file_location("record_release", SCRIPT)
@@ -20,12 +21,16 @@ record_release = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(record_release)
 
 
+AT_MS = 1797555723000  # 2026-12-18T01:02:03Z
+
+
 class Fake(BaseHTTPRequestHandler):
-    posts, latest, status, gets = [], {}, 200, []
-    # WBS 中心（路径前缀 /wbs）：收到的请求、返回码与返回体
-    wbs_posts, wbs_status, wbs_reply = [], 201, {"release_id": 1, "existing": False}
-    # WBS 中心快照（WP-REL-005）：收到的快照、返回码与返回体；known 不为 None 时照真实规则判发布——
-    # 包号要在某个快照的 02-wbs 里出现过，否则 422（known 是镜像补齐已有快照里的包）。order 记两类请求的先后。
+    """假的 WBS 中心（路径前缀 /wbs）。latest 是最近一次发布，by_app 不为 None 时按应用取；
+    get_status 不是 200 时读上次返回 get_reply。others 收落在 WBS 中心以外的请求，应当一直为空。"""
+    latest, by_app, get_status, get_reply, gets, others = {}, None, 200, {}, [], []
+    posts, status, post_reply = [], 201, {"release_id": 1, "existing": False}
+    # 快照（WP-REL-005）：known 不为 None 时照真实规则判发布——包号要在某个快照的 02-wbs 里出现过，
+    # 否则 422（known 是镜像补齐已有快照里的包）。order 记两类写请求的先后。
     snap_posts, snap_status, snap_reply, known, order = [], 201, {"snapshot_id": 1, "existing": False}, None, []
 
     def log_message(self, *a):
@@ -39,29 +44,37 @@ class Fake(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
-        Fake.gets.append(self.path)
-        if Fake.status != 200:
-            return self.reply(Fake.status, {"error": "down"})
-        v = Fake.latest.get("version")
-        self.reply(200, {"items": [{**Fake.latest}] if v else []})
+        url = urlparse(self.path)
+        if url.path != "/wbs/ledger/releases/latest":
+            Fake.others.append(self.path)
+            return self.reply(404, {"error": "接口不存在"})
+        q = {k: v[0] for k, v in parse_qs(url.query).items()}
+        Fake.gets.append({"auth": self.headers.get("Authorization"), **q})
+        if Fake.get_status != 200:
+            return self.reply(Fake.get_status, Fake.get_reply)
+        last = Fake.latest if Fake.by_app is None else Fake.by_app.get(q.get("app"), {})
+        if not last:
+            return self.reply(404, {"error": "该仓库这个环境还没有发布记录"})
+        self.reply(200, {"repo": q["repo"], "app": q.get("app", ""), "environment": q["environment"], "packages": [],
+                         "deployed_at_ms": AT_MS, "recorded_at_ms": AT_MS, "source": "pipeline", "baseline": False, **last})
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        if self.path.startswith("/wbs/ledger/snapshots"):
+        if self.path == "/wbs/ledger/snapshots":
             Fake.order.append("snapshot")
             Fake.snap_posts.append({"path": self.path, "auth": self.headers.get("Authorization"), **body})
             if Fake.known is not None and Fake.snap_status in (200, 201):
                 Fake.known |= set(re.findall(r"WP-[A-Z]+-\d+", body["files"].get("docs/wbs/02-wbs.md", "")))
             return self.reply(Fake.snap_status, Fake.snap_reply)
-        if self.path.startswith("/wbs/"):
-            Fake.order.append("release")
-            Fake.wbs_posts.append({"path": self.path, "auth": self.headers.get("Authorization"), **body})
-            unknown = [p for p in body.get("packages", []) if Fake.known is not None and p not in Fake.known]
-            if unknown:
-                return self.reply(422, {"error": "这些包号还没在该仓库的快照里立包", "unknown_packages": unknown})
-            return self.reply(Fake.wbs_status, Fake.wbs_reply)
+        if self.path != "/wbs/ledger/releases":
+            Fake.others.append(self.path)
+            return self.reply(404, {"error": "接口不存在"})
+        Fake.order.append("release")
         Fake.posts.append({"auth": self.headers.get("Authorization"), **body})
-        self.reply(Fake.status, {"ok": True})
+        unknown = [p for p in body.get("packages", []) if Fake.known is not None and p not in Fake.known]
+        if unknown:
+            return self.reply(422, {"error": "这些包号还没在该仓库的快照里立包", "unknown_packages": unknown})
+        self.reply(Fake.status, Fake.post_reply)
 
 
 def sh(cwd, *args):
@@ -75,7 +88,6 @@ class Base(unittest.TestCase):
     def setUpClass(cls):
         cls.server = HTTPServer(("127.0.0.1", 0), Fake)
         threading.Thread(target=cls.server.serve_forever, daemon=True).start()
-        cls.url = f"http://127.0.0.1:{cls.server.server_port}/api/v1/discussion"
         cls.wbs_url = f"http://127.0.0.1:{cls.server.server_port}/wbs"
 
     @classmethod
@@ -83,15 +95,14 @@ class Base(unittest.TestCase):
         cls.server.shutdown()
 
     def setUp(self):
-        Fake.posts, Fake.latest, Fake.status, Fake.gets = [], {}, 200, []
-        Fake.wbs_posts, Fake.wbs_status, Fake.wbs_reply = [], 201, {"release_id": 1, "existing": False}
+        Fake.latest, Fake.by_app, Fake.get_status, Fake.get_reply, Fake.gets, Fake.others = {}, None, 200, {}, [], []
+        Fake.posts, Fake.status, Fake.post_reply = [], 201, {"release_id": 1, "existing": False}
         Fake.snap_posts, Fake.snap_status, Fake.snap_reply = [], 201, {"snapshot_id": 1, "existing": False}
         Fake.known, Fake.order = None, []
         self.repo = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.repo, True)
-        self.home = Path(tempfile.mkdtemp())  # 本机记录与钥匙文件都放临时目录，不碰真实 ~/.xsos
+        self.home = Path(tempfile.mkdtemp())  # 钥匙文件放临时目录，不碰真实 ~/.xsos
         self.addCleanup(shutil.rmtree, self.home, True)
-        self.log = self.home / "dual-write.jsonl"
         sh(self.repo, "git", "init", "-q", "-b", "develop")
         sh(self.repo, "git", "config", "user.name", "t")
         sh(self.repo, "git", "config", "user.email", "t@t")
@@ -110,26 +121,19 @@ class Base(unittest.TestCase):
         sh(self.repo, "git", "commit", "-qm", msg)
         return sh(self.repo, "git", "rev-parse", "HEAD")
 
-    def run_(self, *args, key="k", wbs_key=None, wbs_url=None, extra_env=None, pipeline=True):
+    def run_(self, *args, wbs_key="wbsk_secret", wbs_url=None, extra_env=None, pipeline=True):
         env = {k: v for k, v in os.environ.items()
-               if k not in ("XSOS_RELEASE_KEY", "XSOS_WBS_KEY", "XSOS_WBS_KEY_FILE", "GITHUB_STEP_SUMMARY",
-                            "GITHUB_ACTIONS", "XSOS_RELEASE_PIPELINE", "XSOS_DISCUSSION_URL")}
+               if not k.startswith("XSOS_") and k not in ("GITHUB_STEP_SUMMARY", "GITHUB_ACTIONS")}
         if pipeline:
             env["GITHUB_ACTIONS"] = "true"
-        if key:
-            env["XSOS_RELEASE_KEY"] = key
         if wbs_key:
             env["XSOS_WBS_KEY"] = wbs_key
+        env["HOME"] = str(self.home)
         env["XSOS_WBS_URL"] = wbs_url or self.wbs_url
-        env["XSOS_WBS_KEY_FILE"] = str(self.home / "missing.key")
-        env["XSOS_DUAL_WRITE_LOG"] = str(self.log)
         env.update(extra_env or {})
-        p = subprocess.run([sys.executable, str(SCRIPT), "--repo-dir", str(self.repo), "--url", self.url, *args],
+        p = subprocess.run([sys.executable, str(SCRIPT), "--repo-dir", str(self.repo), *args],
                            capture_output=True, text=True, env=env)
         return p.returncode, p.stdout, p.stderr
-
-    def log_lines(self):
-        return [json.loads(l) for l in self.log.read_text(encoding="utf-8").splitlines()] if self.log.exists() else []
 
 
 class RecordReleaseTest(Base):
@@ -146,21 +150,7 @@ class RecordReleaseTest(Base):
         self.assertEqual(post["environment"], "test")
         self.assertEqual(post["repo"], "xsos-admin")
         self.assertEqual(post["version"], sh(self.repo, "git", "rev-parse", "HEAD"))
-        self.assertEqual(post["auth"], "Bearer k")
-
-    def test_failure_only_warns(self):
-        """登记失败只告警、退出码 0；--strict 才失败。没有密钥也只告警。"""
-        Fake.status = 503
-        code, out, err = self.run_("--env", "test")
-        self.assertEqual(code, 0)
-        self.assertIn("不影响发布", err)
-        code, *_ = self.run_("--env", "test", "--strict")
-        self.assertEqual(code, 1)
-        Fake.status = 200
-        code, out, err = self.run_("--env", "test", key="")
-        self.assertEqual(code, 0)
-        self.assertIn("没有发布登记密钥", err)
-        self.assertEqual(Fake.posts, [])
+        self.assertEqual(post["auth"], "Bearer wbsk_secret")
 
     def test_dry_run_does_not_post(self):
         Fake.latest = {"version": self.base}
@@ -204,12 +194,6 @@ class RecordReleaseTest(Base):
         self.run_("--env", "production", "--version", main)
         self.assertEqual(Fake.posts[-1]["packages"], ["WP-BE-402"])
 
-    def test_rollback_to_diverged_known_version(self):
-        side, main = self.diverge()
-        packages, note, warning = record_release.packages_since(self.repo, side, main, "", {side, main})
-        self.assertEqual((packages, warning), ([], ""))
-        self.assertIn("回滚", note)
-
     def test_unrelated_history_warns(self):
         main = self.commit("feat(WP-BE-400): a", {"a": "1"})
         sh(self.repo, "git", "checkout", "-q", "--orphan", "other")
@@ -243,188 +227,151 @@ class RecordReleaseTest(Base):
         self.assertEqual(Fake.posts[-1]["packages"], ["WP-BE-348", "WP-BE-349", "WP-BE-350", "WP-FE-120"])
 
 
-class DualWriteTest(Base):
-    """WP-REL-002：写完需求讨论后同一份登记写 WBS 中心；WBS 中心失败不挡旧台账、不改退出码。"""
+class WbsCenterOnlyTest(Base):
+    """WP-REL-003：登记与「上次版本」都只走 WBS 中心，失败按原规则（告警、退出 0，--strict 退出 1）。"""
 
     def shipped(self):
         Fake.latest = {"version": self.base}
-        self.commit("feat(WP-BE-211): 发布登记\n\nWork-Package: WP-BE-211")
+        return self.commit("feat(WP-BE-211): 发布登记\n\nWork-Package: WP-BE-211")
 
-    def test_dual_write_both_sides_same_record(self):
-        self.shipped()
-        code, out, err = self.run_("--env", "test", wbs_key="wbsk_secret")
+    def test_no_legacy_requests(self):
+        """不再请求需求讨论：代码里没有旧变量名和旧地址，配着旧变量也不用；一次登记只有读上次、写发布两个请求。"""
+        text = SCRIPT.read_text(encoding="utf-8")
+        for name in ("XSOS_RELEASE_KEY", "XSOS_DISCUSSION_URL", "XSOS_DUAL_WRITE_LOG", "release-key", "dual-write", "/releases/packages"):
+            self.assertNotIn(name, text)
+        head = self.shipped()
+        old = {"XSOS_RELEASE_KEY": "relkey_secret", "XSOS_DISCUSSION_URL": self.wbs_url.replace("/wbs", "/api/v1/discussion")}
+        code, out, err = self.run_("--env", "test", extra_env=old)
         self.assertEqual(code, 0, err)
-        legacy, wbs = Fake.posts[-1], Fake.wbs_posts[-1]
-        self.assertEqual(wbs["path"], "/wbs/ledger/releases")
-        self.assertEqual(wbs["auth"], "Bearer wbsk_secret")
-        self.assertEqual(wbs["repo"], "xsos-admin")
-        self.assertEqual((wbs["environment"], wbs["version"], wbs["packages"]),
-                         (legacy["environment"], legacy["version"], legacy["packages"]))
-        at = datetime.datetime.strptime(legacy["deployedAt"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
-        self.assertEqual(wbs["deployed_at_ms"], int(at.timestamp() * 1000))
-        self.assertEqual(set(wbs) - {"path", "auth"}, {"repo", "environment", "version", "deployed_at_ms", "packages"})
+        self.assertEqual(Fake.others, [])
+        self.assertEqual(Fake.gets, [{"auth": "Bearer wbsk_secret", "repo": "xsos-admin", "environment": "test"}])
+        self.assertEqual(len(Fake.posts), 1)
+        post = Fake.posts[0]
+        self.assertEqual(set(post) - {"auth"}, {"repo", "environment", "version", "deployed_at_ms", "packages"})
+        self.assertEqual((post["version"], post["packages"]), (head, ["WP-BE-211"]))
         self.assertEqual(json.loads(out)["wbsCenter"]["status"], "ok")
-        self.assertIn("WBS 中心：已登记", err)
+        self.assertFalse((self.home / ".xsos").exists())  # 不再写本机双写记录
+        # 只有旧密钥、没有 WBS 中心钥匙：登记不上，也不回头写旧台账。
+        code, out, err = self.run_("--env", "test", wbs_key="", extra_env=old)
+        self.assertEqual(code, 0)
+        self.assertIn("没有 WBS 中心钥匙", err)
+        self.assertEqual((len(Fake.posts), Fake.others), (1, []))
 
-    def test_wbs_unreachable_legacy_still_recorded(self):
+    def test_wbs_failure_rules(self):
+        """没有钥匙、连不上、4xx、5xx，不论卡在读上次还是写发布：告警、退出 0；--strict 退出 1。"""
         self.shipped()
-        code, out, err = self.run_("--env", "test", wbs_key="wbsk_secret", wbs_url="http://127.0.0.1:9/wbs")
-        self.assertEqual(code, 0, err)
-        self.assertEqual(Fake.posts[-1]["packages"], ["WP-BE-211"])
-        self.assertIn("WBS 中心双写失败（不影响发布与需求讨论登记）", err)
-        self.assertIn("未连上", err)
+        def check(reason, posts, **kw):
+            for extra, want in (([], 0), (["--strict"], 1)):
+                with self.subTest(reason=reason, extra=extra):
+                    Fake.posts = []
+                    code, out, err = self.run_("--env", "production", *extra, **kw)
+                    self.assertEqual(code, want, err)
+                    self.assertIn("::warning::发布登记失败（不影响发布）", err)
+                    self.assertIn(reason, err)
+                    self.assertNotIn("个包（", err)  # 失败时不能同时说登记成了
+                    self.assertEqual(len(Fake.posts), posts)
+        for status, reply, reason in [(401, {"error": "钥匙无效"}, "HTTP 401 钥匙无效"), (500, {"error": "boom"}, "HTTP 500 boom"),
+                                      (409, {"error": "已登记过且内容不同"}, "HTTP 409 已登记过"),
+                                      (422, {"error": "没立包", "unknown_packages": ["WP-BE-211"]}, "HTTP 422 没立包：WP-BE-211")]:
+            Fake.status, Fake.post_reply = status, reply
+            check(reason, 1)
+        # 读不到上次就不登记；地址配错的 404 不能当成第一次登记。
+        for status, reply, reason in [(401, {"error": "钥匙无效"}, "HTTP 401"), (503, {}, "HTTP 503"), (404, {"error": "接口不存在"}, "HTTP 404")]:
+            Fake.get_status, Fake.get_reply = status, reply
+            check(reason, 0)
+        Fake.get_status = 200
+        Fake.latest = {"version": self.base, "packages": None}
+        check("返回格式不对", 0)
+        check("连不上 WBS 中心", 0, wbs_url="http://127.0.0.1:9/wbs")
+        check("没有 WBS 中心钥匙", 0, wbs_key="")
 
-    def test_wbs_401_legacy_still_recorded(self):
-        self.shipped()
-        Fake.wbs_status, Fake.wbs_reply = 401, {"error": "钥匙无效"}
-        code, out, err = self.run_("--env", "production", wbs_key="wbsk_secret")
-        self.assertEqual(code, 0, err)
-        self.assertEqual(len(Fake.posts), 1)
-        self.assertIn("WBS 中心双写失败", err)
-        self.assertIn("HTTP 401", err)
-        self.assertIn("钥匙无效", err)
-
-    def test_wbs_422_lists_unknown_packages(self):
-        self.shipped()
-        Fake.wbs_status = 422
-        Fake.wbs_reply = {"error": "这些包号还没在该仓库的快照里立包", "unknown_packages": ["WP-BE-211"]}
-        code, out, err = self.run_("--env", "test", wbs_key="wbsk_secret")
-        self.assertEqual(code, 0, err)
-        self.assertIn("HTTP 422", err)
-        self.assertIn("WP-BE-211", err)
-        self.assertEqual(json.loads(out)["wbsCenter"]["status"], "failed")
-
-    def test_strict_ignores_wbs_failure(self):
-        self.shipped()
-        Fake.wbs_status, Fake.wbs_reply = 500, {"error": "boom"}
-        code, out, err = self.run_("--env", "test", "--strict", wbs_key="wbsk_secret")
-        self.assertEqual(code, 0, err)
-        self.assertIn("WBS 中心双写失败", err)
-
-    def test_legacy_failure_rules_unchanged(self):
-        """需求讨论登记失败：照旧只告警退出 0，--strict 退出 1；WBS 中心照写。"""
-        Fake.latest = {"version": self.base}
-        self.commit("x\n\nWork-Package: WP-BE-300")
-
-        class LegacyPostFails(Fake):
-            def do_POST(self):
-                if self.path.startswith("/wbs/"):
-                    return Fake.do_POST(self)
-                self.rfile.read(int(self.headers["Content-Length"]))
-                self.reply(503, {"error": "down"})
-
-        server = HTTPServer(("127.0.0.1", 0), LegacyPostFails)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        self.addCleanup(server.server_close)
-        self.addCleanup(server.shutdown)
-        base = f"http://127.0.0.1:{server.server_port}"
-        env = {"XSOS_WBS_URL": base + "/wbs"}
-        args = [sys.executable, str(SCRIPT), "--repo-dir", str(self.repo), "--url", base + "/api/v1/discussion", "--env", "test"]
-        full = {**{k: v for k, v in os.environ.items() if k not in ("XSOS_WBS_KEY_FILE", "GITHUB_STEP_SUMMARY")}, "XSOS_RELEASE_KEY": "k", "XSOS_WBS_KEY": "wbsk_secret",
-                "GITHUB_ACTIONS": "true",
-                "XSOS_DUAL_WRITE_LOG": str(self.log), **env}
-        p = subprocess.run(args, capture_output=True, text=True, env=full)
-        self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertIn("不影响发布", p.stderr)
-        self.assertEqual(Fake.wbs_posts[-1]["packages"], ["WP-BE-300"])
-        p = subprocess.run(args + ["--strict"], capture_output=True, text=True, env=full)
-        self.assertEqual(p.returncode, 1)
-        self.assertEqual(self.log_lines()[-1]["legacy"]["status"], "failed")
-
-    def test_wbs_key_missing_notice(self):
-        self.shipped()
-        code, out, err = self.run_("--env", "test")
-        self.assertEqual(code, 0, err)
-        self.assertEqual(len(Fake.posts), 1)
-        self.assertEqual(Fake.wbs_posts, [])
-        self.assertIn("WBS 中心没配钥匙", err)
-        self.assertEqual(err.count("WBS 中心没配钥匙"), 1)
-        self.assertEqual(json.loads(out)["wbsCenter"]["status"], "skipped")
+    def test_previous_version_from_wbs_center(self):
+        """上次版本从 WBS 中心读：算差、回滚、第一次登记与原先一致；多应用仓库按应用分开读，不再互相影响。"""
+        first = self.shipped()
+        second = self.commit("feat(WP-BE-212): b\n\nWork-Package: WP-BE-212")
+        for last, version, want in [({"version": self.base}, second, ["WP-BE-211", "WP-BE-212"]),
+                                    ({"version": first}, second, ["WP-BE-212"]),
+                                    ({"version": second}, first, []), ({}, second, [])]:
+            Fake.latest = last
+            code, out, err = self.run_("--env", "production", "--version", version)
+            self.assertEqual(code, 0, err)
+            self.assertEqual((Fake.posts[-1]["version"], Fake.posts[-1]["packages"]), (version, want))
+            self.assertEqual(Fake.gets[-1]["environment"], "production")
+        # 图库上次停在 base，知识库刚发过 mid：图库这次仍要算到 base..head，不能只算 mid..head。
+        sh(self.repo, "git", "remote", "set-url", "origin", "git@github.com:xsosglobal/xsos-apps.git")
+        self.commit("feat(WP-BE-064): 图库\n\nWork-Package: WP-BE-064", {"apps/gallery/x.go": "x"})
+        mid = self.commit("feat(WP-FE-090): 知识库\n\nWork-Package: WP-FE-090", {"apps/knowledge/x.go": "x"})
+        head = self.commit("feat(WP-BE-065): 图库\n\nWork-Package: WP-BE-065", {"apps/gallery/y.go": "y"})
+        Fake.by_app = {"gallery": {"version": self.base}, "knowledge": {"version": mid}}
+        for app, want in (("gallery", ["WP-BE-064", "WP-BE-065"]), ("knowledge", [])):
+            code, out, err = self.run_("--env", "test", "--app", app, "--version", head)
+            self.assertEqual(code, 0, err)
+            self.assertEqual(Fake.gets[-1]["app"], app)
+            self.assertEqual((Fake.posts[-1]["app"], Fake.posts[-1]["packages"]), (app, want))
 
     def test_wbs_key_file_used(self):
         self.shipped()
-        f = self.home / "xsos-admin.key"
+        f = self.home / ".xsos" / "wbs-center" / "xsos-admin.key"  # 默认位置
+        f.parent.mkdir(parents=True)
         f.write_text("wbsk_fromfile\n")
         f.chmod(0o600)
-        code, out, err = self.run_("--env", "test", extra_env={"XSOS_WBS_KEY_FILE": str(f)})
+        code, out, err = self.run_("--env", "test", wbs_key="")
         self.assertEqual(code, 0, err)
-        self.assertEqual(Fake.wbs_posts[-1]["auth"], "Bearer wbsk_fromfile")
+        self.assertEqual((Fake.gets[-1]["auth"], Fake.posts[-1]["auth"]), ("Bearer wbsk_fromfile",) * 2)
         self.assertNotIn("wbsk_fromfile", out + err)
-
-    def test_wbs_key_file_loose_permission_ignored(self):
-        self.shipped()
-        f = self.home / "xsos-admin.key"
-        f.write_text("wbsk_fromfile\n")
         f.chmod(0o644)
-        code, out, err = self.run_("--env", "test", extra_env={"XSOS_WBS_KEY_FILE": str(f)})
-        self.assertEqual(code, 0, err)
-        self.assertEqual(Fake.wbs_posts, [])
+        code, out, err = self.run_("--env", "test", wbs_key="")
+        self.assertEqual((code, len(Fake.posts)), (0, 1))
         self.assertIn("权限太宽", err)
 
     def test_rerun_same_version_replays_recorded_body(self):
         head = sh(self.repo, "git", "rev-parse", "HEAD")
-        Fake.latest = {"version": head, "packages": ["WP-BE-500", "WP-BE-501"], "deployedAt": "2026-12-18T01:02:03Z"}
-        Fake.wbs_status, Fake.wbs_reply = 200, {"release_id": 7, "existing": True}
-        code, out, err = self.run_("--env", "production", wbs_key="wbsk_secret")
+        Fake.latest = {"version": head, "packages": ["WP-BE-501", "WP-BE-500"], "deployed_at_ms": AT_MS + 7}
+        Fake.status, Fake.post_reply = 200, {"release_id": 7, "existing": True}
+        code, out, err = self.run_("--env", "production")
         self.assertEqual(code, 0, err)
-        wbs = Fake.wbs_posts[-1]
-        self.assertEqual(wbs["packages"], ["WP-BE-500", "WP-BE-501"])
-        self.assertEqual(wbs["deployed_at_ms"], 1797555723000)
+        self.assertEqual((Fake.posts[-1]["packages"], Fake.posts[-1]["deployed_at_ms"]), (["WP-BE-500", "WP-BE-501"], AT_MS + 7))
         self.assertEqual(json.loads(out)["wbsCenter"]["status"], "existing")
         self.assertIn("重跑", json.loads(out)["note"])
 
-    def test_wbs_repo_name_canonical(self):
-        """WP-REL-001 起两边都写 GitHub 标准名（WP-REL-002 时需求讨论仍写原名）。"""
-        self.shipped()
-        code, out, err = self.run_("--env", "test", "--repo", "xsos_admin", wbs_key="wbsk_secret")
+    def test_rerun_on_imported_baseline_records_version_only(self):
+        """历史导入的底子（baseline）带着整张清单，重跑时不能把它当成这次真上线的包。"""
+        Fake.latest = {"version": self.base, "packages": ["WP-BE-001", "WP-BE-002"], "baseline": True}
+        code, out, err = self.run_("--env", "production")
         self.assertEqual(code, 0, err)
-        self.assertEqual(Fake.posts[-1]["repo"], "xsos-admin")
-        self.assertEqual(Fake.wbs_posts[-1]["repo"], "xsos-admin")
+        self.assertEqual(Fake.posts[-1]["packages"], [])
 
-    def test_empty_packages_notice(self):
-        """空包清单（回滚）：照发，WBS 中心 400 时提示等 WP-FS-005，不算告警。"""
-        self.commit("later\n\nWork-Package: WP-BE-400")
-        Fake.latest = {"version": sh(self.repo, "git", "rev-parse", "HEAD")}
-        Fake.wbs_status, Fake.wbs_reply = 400, {"error": "packages 必须是 1～500 个包号"}
-        code, out, err = self.run_("--env", "production", "--version", self.base, wbs_key="wbsk_secret")
-        self.assertEqual(code, 0, err)
-        self.assertEqual(Fake.wbs_posts[-1]["packages"], [])
-        self.assertIn("WBS 中心暂不收空包清单", err)
-        self.assertNotIn("::warning::WBS", err)
-
-    def test_dual_write_log_line(self):
+    def test_step_summary(self):
         self.shipped()
         summary = self.home / "summary.md"
-        code, out, err = self.run_("--env", "test", wbs_key="wbsk_secret", extra_env={"GITHUB_STEP_SUMMARY": str(summary)})
-        self.assertEqual(code, 0, err)
-        line = self.log_lines()[-1]
-        self.assertEqual((line["repo"], line["canonicalRepo"], line["environment"]), ("xsos-admin", "xsos-admin", "test"))
-        self.assertEqual(line["packages"], 1)
-        self.assertEqual(line["legacy"]["status"], "ok")
-        self.assertEqual(line["wbsCenter"]["status"], "ok")
-        self.assertEqual(self.log.stat().st_mode & 0o777, 0o600)
-        self.assertIn("WBS 中心 ok", summary.read_text(encoding="utf-8"))
-        self.assertIn("wbsCenter", json.loads(out))
+        env = {"GITHUB_STEP_SUMMARY": str(summary)}
+        self.run_("--env", "test", "--repo", "xsos-admin", extra_env=env)
+        Fake.status, Fake.post_reply = 401, {"error": "钥匙无效"}
+        self.run_("--env", "test", "--repo", "xsos-admin", extra_env=env)
+        self.run_("--env", "test", "--repo", "xsos-admin", wbs_key="", extra_env=env)
+        ok, denied, no_key = summary.read_text(encoding="utf-8").splitlines()
+        self.assertIn("xsos-admin test", ok)
+        self.assertIn("WBS 中心 ok", ok)
+        self.assertIn("HTTP 401", denied)
+        self.assertIn("没有 WBS 中心钥匙", no_key)
 
-    def test_dry_run_sends_nothing_both_sides(self):
+    def test_dry_run_reads_but_never_writes(self):
         self.shipped()
-        code, out, err = self.run_("--env", "test", "--dry-run", key="", wbs_key="wbsk_secret")
+        code, out, err = self.run_("--env", "test", "--dry-run")
         self.assertEqual(code, 0, err)
-        self.assertEqual(Fake.posts, [])
-        self.assertEqual(Fake.wbs_posts, [])
-        wbs = json.loads(out)["wbsCenter"]
-        self.assertEqual(wbs["status"], "dry_run")
-        self.assertEqual(wbs["body"]["repo"], "xsos-admin")
-        self.assertFalse(self.log.exists())
+        self.assertEqual((json.loads(out)["packages"], json.loads(out)["wbsCenter"]["status"]), (["WP-BE-211"], "dry_run"))
+        self.assertEqual((len(Fake.gets), Fake.posts, Fake.snap_posts), (1, [], []))
+        code, out, err = self.run_("--env", "test", "--dry-run", wbs_key="")  # 没钥匙也能预演，但要说清查不到上次
+        self.assertEqual(code, 0, err)
+        self.assertIn("预演查不到上次登记", err)
 
     def test_keys_never_printed(self):
         self.shipped()
         for status, reply in [(201, {"release_id": 1}), (401, {"error": "钥匙无效"}), (422, {"error": "x", "unknown_packages": ["WP-BE-211"]})]:
-            Fake.wbs_status, Fake.wbs_reply = status, reply
-            code, out, err = self.run_("--env", "test", key="relkey_secret", wbs_key="wbsk_secret")
-            for secret in ("relkey_secret", "wbsk_secret"):
-                self.assertNotIn(secret, out + err)
-                self.assertNotIn(secret, self.log.read_text(encoding="utf-8"))
+            Fake.status, Fake.post_reply = status, reply
+            code, out, err = self.run_("--env", "test")
+            self.assertNotIn("wbsk_secret", out + err)
+
 
 # 校验通过的最小 docs/wbs（同 CI「Self-check」），用来验 validation=passed。
 VALID_PACK = {
@@ -459,10 +406,10 @@ class SnapshotFirstTest(Base):
     def test_new_package_registered_right_away(self):
         head = self.register_and_ship()
         self.track()
-        code, out, err = self.run_("--env", "test", wbs_key="wbsk_secret")
+        code, out, err = self.run_("--env", "test")
         self.assertEqual(code, 0, err)
         self.assertEqual(Fake.order, ["snapshot", "release"])
-        snap, rel = Fake.snap_posts[-1], Fake.wbs_posts[-1]
+        snap, rel = Fake.snap_posts[-1], Fake.posts[-1]
         self.assertEqual((snap["commit"], rel["version"]), (head, head))
         self.assertEqual(snap["auth"], rel["auth"])
         self.assertEqual(snap["auth"], "Bearer wbsk_secret")
@@ -479,7 +426,7 @@ class SnapshotFirstTest(Base):
                            {"cmd/x.go": "x", "docs/wbs/initiatives/pur/02-wbs.md": "子包\n",
                             "docs/wbs/notes.txt": "不是 md\n", "docs/other.md": "不在 docs/wbs\n"})
         self.track()
-        code, out, err = self.run_("--env", "test", "--repo", "xsos_admin", wbs_key="wbsk_secret")
+        code, out, err = self.run_("--env", "test", "--repo", "xsos_admin")
         self.assertEqual(code, 0, err)
         snap = Fake.snap_posts[-1]
         self.assertEqual(snap["path"], "/wbs/ledger/snapshots")
@@ -494,12 +441,12 @@ class SnapshotFirstTest(Base):
         Fake.latest = {"version": self.base}
         self.commit("feat(WP-BE-001): x\n\nWork-Package: WP-BE-001", {"cmd/x.go": "x"})
         self.track()
-        code, out, err = self.run_("--env", "test", wbs_key="wbsk_secret")
+        code, out, err = self.run_("--env", "test")
         self.assertEqual(code, 0, err)
         self.assertEqual(Fake.snap_posts[-1]["validation"], "failed")
         self.commit("feat(WP-BE-001): 合规的包\n\nWork-Package: WP-BE-001", {"cmd/y.go": "y", **VALID_PACK})
         self.track()
-        code, out, err = self.run_("--env", "test", wbs_key="wbsk_secret")
+        code, out, err = self.run_("--env", "test")
         self.assertEqual(code, 0, err)
         self.assertEqual(Fake.snap_posts[-1]["validation"], "passed")
         self.assertEqual(json.loads(out)["wbsSnapshot"]["validation"], "passed")
@@ -509,7 +456,7 @@ class SnapshotFirstTest(Base):
         head = self.commit("feat(WP-BE-001): x\n\nWork-Package: WP-BE-001", {"cmd/x.go": "x"})
         self.track("main")
         self.track("develop", self.base)  # develop 没有这个提交
-        code, out, err = self.run_("--env", "production", wbs_key="wbsk_secret")
+        code, out, err = self.run_("--env", "production")
         self.assertEqual(code, 0, err)
         self.assertEqual((Fake.snap_posts[-1]["branch"], Fake.snap_posts[-1]["commit"]), ("main", head))
 
@@ -518,7 +465,7 @@ class SnapshotFirstTest(Base):
         head = self.register_and_ship()
         self.track("develop", self.base)
         sh(self.repo, "git", "update-ref", "refs/remotes/origin/master", head)
-        code, out, err = self.run_("--env", "production", wbs_key="wbsk_secret")
+        code, out, err = self.run_("--env", "production")
         self.assertEqual(code, 0, err)
         self.assertEqual(Fake.snap_posts, [])
         self.assertIn("不在 origin/develop、origin/main 上", err)
@@ -541,20 +488,20 @@ class SnapshotFirstTest(Base):
 
     def test_split_pack_on_master(self):
         head, files = self.split_pack()
-        code, out, err = self.run_("--env", "production", wbs_key="wbsk_secret")
+        code, out, err = self.run_("--env", "production")
         self.assertEqual(code, 0, err)
         self.assertEqual(Fake.order, ["snapshot", "release"])
         snap = Fake.snap_posts[-1]
         self.assertEqual((snap["branch"], snap["commit"]), ("master", head))
         self.assertEqual(sorted(snap["files"]), sorted(files))
-        self.assertEqual(Fake.wbs_posts[-1]["packages"], ["WP-BE-002"])
+        self.assertEqual(Fake.posts[-1]["packages"], ["WP-BE-002"])
 
     def test_split_pack_validation(self):
         for bad, want in ((False, "passed"), (True, "failed")):
             with self.subTest(bad=bad):
                 sh(self.repo, "git", "checkout", "-q", "-f", "--detach", self.base)
                 self.split_pack(bad)
-                code, out, err = self.run_("--env", "production", wbs_key="wbsk_secret")
+                code, out, err = self.run_("--env", "production")
                 self.assertEqual(code, 0, err)
                 self.assertEqual(Fake.snap_posts[-1]["validation"], want)
 
@@ -563,7 +510,7 @@ class SnapshotFirstTest(Base):
         self.commit("feat(WP-BE-001): x\n\nWork-Package: WP-BE-001", {"cmd/x.go": "x", "docs/wbs/a/b/02-wbs.md": "太深不认\n"})
         Fake.latest = {"version": self.base}
         self.track("master")
-        code, out, err = self.run_("--env", "production", wbs_key="wbsk_secret")
+        code, out, err = self.run_("--env", "production")
         self.assertEqual(code, 0, err)
         self.assertEqual(Fake.snap_posts, [])
         self.assertIn("没有 docs/wbs/02-wbs.md", err)
@@ -575,10 +522,10 @@ class SnapshotFirstTest(Base):
         tip = self.commit("feat(WP-BE-002): y\n\nWork-Package: WP-BE-002", {"cmd/y.go": "y"})
         self.track()
         Fake.latest = {"version": tip}
-        code, out, err = self.run_("--env", "test", "--version", old, wbs_key="wbsk_secret")
+        code, out, err = self.run_("--env", "test", "--version", old)
         self.assertEqual(code, 0, err)
         self.assertEqual(Fake.snap_posts[-1]["commit"], tip)
-        self.assertEqual(Fake.wbs_posts[-1]["version"], old)
+        self.assertEqual(Fake.posts[-1]["version"], old)
         self.assertIn("不是最新头", err)
 
     def test_snapshot_failure_only_warns(self):
@@ -588,16 +535,11 @@ class SnapshotFirstTest(Base):
         for status, reply in [(401, {"error": "钥匙无效"}), (500, {"error": "boom"})]:
             Fake.snap_status, Fake.snap_reply = status, reply
             for extra in ([], ["--strict"]):
-                code, out, err = self.run_("--env", "test", *extra, wbs_key="wbsk_secret")
+                code, out, err = self.run_("--env", "test", *extra)
                 self.assertEqual(code, 0, err)
-                self.assertIn("WBS 中心推快照失败（不影响发布与需求讨论登记）", err)
+                self.assertIn("WBS 中心推快照失败（不影响发布）", err)
                 self.assertIn(f"HTTP {status}", err)
                 self.assertEqual(json.loads(out)["wbsCenter"]["status"], "ok")
-        code, out, err = self.run_("--env", "test", wbs_key="wbsk_secret", wbs_url="http://127.0.0.1:9/wbs")
-        self.assertEqual(code, 0, err)
-        self.assertIn("WBS 中心推快照失败", err)
-        self.assertIn("未连上", err)
-        self.assertEqual(Fake.posts[-1]["packages"], ["WP-QA-010"])  # 需求讨论照常登记
         self.assertEqual(Fake.order.count("release"), 4)  # 快照失败也照样写发布
 
     def test_snapshot_existing_is_ok(self):
@@ -605,7 +547,7 @@ class SnapshotFirstTest(Base):
         self.track()
         Fake.known = None
         Fake.snap_status, Fake.snap_reply = 200, {"snapshot_id": 3, "existing": True}
-        code, out, err = self.run_("--env", "test", wbs_key="wbsk_secret")
+        code, out, err = self.run_("--env", "test")
         self.assertEqual(code, 0, err)
         self.assertEqual(json.loads(out)["wbsSnapshot"]["status"], "existing")
         self.assertNotIn("推快照失败", err)
@@ -616,13 +558,13 @@ class SnapshotFirstTest(Base):
         self.commit("feat(WP-BE-064): 图库\n\nWork-Package: WP-BE-064", {"apps/gallery/x.go": "x",
                                                                         "docs/wbs/02-wbs.md": "| wp_id | t |\n|---|---|\n| WP-BE-064 | g |\n"})
         self.track()
-        code, out, err = self.run_("--env", "test", "--app", "gallery", wbs_key="wbsk_secret")
+        code, out, err = self.run_("--env", "test", "--app", "gallery")
         self.assertEqual(code, 0, err)
         snap = Fake.snap_posts[-1]
         self.assertNotIn("app", snap)
         self.assertEqual(snap["repo"], "xsos-apps")
         self.assertIn("docs/wbs/02-wbs.md", snap["files"])
-        self.assertEqual(Fake.wbs_posts[-1]["app"], "gallery")
+        self.assertEqual(Fake.posts[-1]["app"], "gallery")
 
     def use_remote_apps(self):
         sh(self.repo, "git", "remote", "set-url", "origin", "git@github.com:xsosglobal/xsos-apps.git")
@@ -631,43 +573,38 @@ class SnapshotFirstTest(Base):
     def test_snapshot_dry_run_and_no_key(self):
         self.register_and_ship()
         self.track()
-        code, out, err = self.run_("--env", "test", "--dry-run", key="", wbs_key="wbsk_secret")
+        code, out, err = self.run_("--env", "test", "--dry-run")
         self.assertEqual(code, 0, err)
         self.assertEqual(Fake.snap_posts, [])
         snap = json.loads(out)["wbsSnapshot"]
         self.assertEqual((snap["status"], snap["branch"]), ("dry_run", "develop"))
         self.assertEqual(snap["files"], 1)
-        code, out, err = self.run_("--env", "test")  # 没钥匙：不推，「没配钥匙」只提示一次
+        code, out, err = self.run_("--env", "test", wbs_key="")  # 没钥匙：不推快照，只提示一次
         self.assertEqual(code, 0, err)
         self.assertEqual(Fake.snap_posts, [])
-        self.assertEqual(err.count("WBS 中心没配钥匙"), 1)
-        self.assertEqual(json.loads(out)["wbsSnapshot"]["status"], "skipped")
+        self.assertEqual(err.count("没有 WBS 中心钥匙"), 1)
 
-    def test_snapshot_logged_keys_never_printed(self):
+    def test_snapshot_in_summary_keys_never_printed(self):
         self.register_and_ship()
         self.track()
         summary = self.home / "summary.md"
         for status, reply in [(201, {"snapshot_id": 1}), (401, {"error": "钥匙无效"})]:
             Fake.snap_status, Fake.snap_reply = status, reply
-            code, out, err = self.run_("--env", "test", key="relkey_secret", wbs_key="wbsk_secret",
-                                       extra_env={"GITHUB_STEP_SUMMARY": str(summary)})
+            code, out, err = self.run_("--env", "test", extra_env={"GITHUB_STEP_SUMMARY": str(summary)})
             self.assertEqual(code, 0, err)
-            for secret in ("relkey_secret", "wbsk_secret"):
-                self.assertNotIn(secret, out + err)
-                self.assertNotIn(secret, self.log.read_text(encoding="utf-8"))
-                self.assertNotIn(secret, summary.read_text(encoding="utf-8"))
-        lines = self.log_lines()
-        self.assertEqual([l["wbsSnapshot"]["status"] for l in lines], ["ok", "failed"])
-        self.assertIn("WBS 中心快照 ok", summary.read_text(encoding="utf-8"))
+            self.assertNotIn("wbsk_secret", out + err + summary.read_text(encoding="utf-8"))
+        ok, failed = summary.read_text(encoding="utf-8").splitlines()
+        self.assertIn("快照 ok", ok)
+        self.assertIn("快照 failed（钥匙无效）", failed)
 
 
 WBS_ONLY = {"docs/wbs/02-wbs.md": "立包\n", "docs/wbs/01-requirements.md": "需求\n"}
 
 
 class DefaultWbsUrlTest(unittest.TestCase):
-    """WP-REL-004：双写目标缺省是 WBS 中心生产，XSOS_WBS_URL 可覆盖。只看拼出的地址，不联网。"""
+    """WP-REL-004：登记地址缺省是 WBS 中心生产，XSOS_WBS_URL 可覆盖。只看拼出的地址，不联网。"""
 
-    BODY = {"repo": "xsos-wbs", "environment": "test", "version": "a" * 40, "packages": [], "deployedAt": "2026-12-21T07:00:00Z"}
+    BODY = {"repo": "xsos-wbs", "environment": "test", "version": "a" * 40, "packages": [], "deployed_at_ms": AT_MS}
 
     def capture(self, env):
         seen = []
@@ -694,7 +631,7 @@ class DefaultWbsUrlTest(unittest.TestCase):
             record_release.urllib.request.urlopen = fake_urlopen
             os.environ.pop("XSOS_WBS_URL", None)
             os.environ.update(env)
-            out = record_release.write_wbs(dict(self.BODY), dry_run=False)
+            out = record_release.write_release(dict(self.BODY), record_release.wbs_key("xsos-wbs")[0])
         finally:
             record_release.urllib.request.urlopen = old
             for k, v in saved.items():
@@ -779,11 +716,11 @@ class CountingRulesTest(Base):
         self.merge_branch("docs/WP-FE-013-014-register", "docs: 立包", self.wbs_only("fe13"))
         self.merge_branch("feature/WP-BE-063-sidebar", "feat(WP-BE-063): 菜单挂任意层\n\nWork-Package: WP-BE-063",
                           {"internal/nav/tree.go": "x", "docs/wbs/02-wbs.md": "review"})
-        code, out, err = self.run_("--env", "production", wbs_key="wbsk_secret")
+        code, out, err = self.run_("--env", "production")
         self.assertEqual(code, 0, err)
         self.assertEqual(Fake.posts[-1]["packages"], ["WP-BE-063"])
         self.assertEqual(Fake.posts[-1]["repo"], "xsos-platform-registry")
-        self.assertEqual(Fake.wbs_posts[-1]["packages"], ["WP-BE-063"])
+        self.assertEqual(Fake.posts[-1]["packages"], ["WP-BE-063"])
 
     # ---------- ② 多应用 ----------
 
@@ -805,48 +742,45 @@ class CountingRulesTest(Base):
             self.assertEqual(Fake.posts[-1]["packages"], expected, app)
 
     def test_app_name_in_payload(self):
-        """登记带应用名：标准输出、WBS 中心、本机记录都带 app。需求讨论接口不收 app 字段（未知字段 400），
-        请求体保持原样，靠仓库 + 版本与 WBS 中心对上。"""
+        """登记带应用名：请求体与标准输出都带 app。"""
         self.shipped_apps()
-        code, out, err = self.run_("--env", "test", "--app", "deviation-request", wbs_key="wbsk_secret")
+        code, out, err = self.run_("--env", "test", "--app", "deviation-request")
         self.assertEqual(code, 0, err)
-        self.assertEqual(json.loads(out)["app"], "deviation-request")
-        self.assertEqual(self.log_lines()[-1]["app"], "deviation-request")
+        self.assertEqual((json.loads(out)["app"], Fake.posts[-1]["app"]), ("deviation-request",) * 2)
         self.assertEqual(Fake.posts[-1]["repo"], "xsos-apps")
-        self.assertNotIn("app", Fake.posts[-1])
         self.assertIn("xsos-apps/deviation-request", err)
 
     def test_unknown_app_fails(self):
         self.shipped_apps()
-        code, out, err = self.run_("--env", "test", "--app", "nope", wbs_key="wbsk_secret")
+        code, out, err = self.run_("--env", "test", "--app", "nope")
         self.assertEqual(code, 1)
         self.assertIn("apps/nope/", err)
         self.assertIn("deviation-request", err)
-        self.assertEqual((Fake.posts, Fake.wbs_posts), ([], []))
+        self.assertEqual(Fake.posts, [])
 
     def test_wbs_payload_carries_app(self):
         self.shipped_apps()
-        code, out, err = self.run_("--env", "production", "--app", "gallery", wbs_key="wbsk_secret")
+        code, out, err = self.run_("--env", "production", "--app", "gallery")
         self.assertEqual(code, 0, err)
-        wbs = Fake.wbs_posts[-1]
+        wbs = Fake.posts[-1]
         self.assertEqual((wbs["repo"], wbs["app"], wbs["packages"]), ("xsos-apps", "gallery", ["WP-BE-064"]))
 
     def test_wbs_payload_single_app_has_no_app(self):
         Fake.latest = {"version": self.base}
         self.commit("feat(WP-BE-211): x\n\nWork-Package: WP-BE-211")
-        code, out, err = self.run_("--env", "test", wbs_key="wbsk_secret")
+        code, out, err = self.run_("--env", "test")
         self.assertEqual(code, 0, err)
-        self.assertNotIn("app", Fake.wbs_posts[-1])
+        self.assertNotIn("app", Fake.posts[-1])
         self.assertNotIn("app", json.loads(out))
 
     def test_multi_app_without_app_fails(self):
-        """多应用仓库不带 --app：退出 1，需求讨论与 WBS 中心都不写（不论 --strict）。"""
+        """多应用仓库不带 --app：退出 1，不登记（不论 --strict）。"""
         self.shipped_apps()
         for extra in ([], ["--strict"]):
-            code, out, err = self.run_("--env", "test", *extra, wbs_key="wbsk_secret")
+            code, out, err = self.run_("--env", "test", *extra)
             self.assertEqual(code, 1)
             self.assertIn("--app", err)
-            self.assertEqual((Fake.posts, Fake.wbs_posts), ([], []))
+            self.assertEqual(Fake.posts, [])
 
     def test_single_app_repo_rejects_app(self):
         code, out, err = self.run_("--env", "test", "--app", "gallery")
@@ -877,23 +811,22 @@ class CountingRulesTest(Base):
         code, out, err = self.run_("--env", "test", "--deployed-at", "2026-12-17T10:30:00+08:00",
                                    wbs_key="wbsk_secret", pipeline=False)
         self.assertEqual(code, 0, err)
-        self.assertEqual(Fake.posts[-1]["deployedAt"], "2026-12-17T02:30:00Z")
-        self.assertEqual(Fake.wbs_posts[-1]["deployed_at_ms"], 1797474600000)
+        self.assertEqual(Fake.posts[-1]["deployed_at_ms"], 1797474600000)
         code, out, err = self.run_("--env", "production", "--deployed-at", "2026-12-17T02:30:00.250Z", pipeline=False)
         self.assertEqual(code, 0, err)
-        self.assertEqual(Fake.posts[-1]["deployedAt"], "2026-12-17T02:30:00Z")
+        self.assertEqual(Fake.posts[-1]["deployed_at_ms"], 1797474600000)
 
     def test_deployed_at_required_when_manual(self):
-        """非流水线（没有 GITHUB_ACTIONS）不传 --deployed-at：退出 1，两边都不写；没带时区也一样。"""
+        """非流水线（没有 GITHUB_ACTIONS）不传 --deployed-at：退出 1，不登记；没带时区也一样。"""
         Fake.latest = {"version": self.base}
         self.commit("feat(WP-BE-211): x\n\nWork-Package: WP-BE-211")
-        code, out, err = self.run_("--env", "test", wbs_key="wbsk_secret", pipeline=False)
+        code, out, err = self.run_("--env", "test", pipeline=False)
         self.assertEqual(code, 1)
         self.assertIn("--deployed-at", err)
         code, out, err = self.run_("--env", "test", "--deployed-at", "2026-12-17T10:30:00", pipeline=False)
         self.assertEqual(code, 1)
         self.assertIn("时区", err)
-        self.assertEqual((Fake.posts, Fake.wbs_posts), ([], []))
+        self.assertEqual(Fake.posts, [])
 
     def test_deployed_at_defaults_in_ci(self):
         """流水线里不传：取运行时刻并提示。门户、玄枢的发布脚本（record_release.sh / record-release.sh）
@@ -903,7 +836,7 @@ class CountingRulesTest(Base):
         before = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
         code, out, err = self.run_("--env", "test")
         self.assertEqual(code, 0, err)
-        at = datetime.datetime.strptime(Fake.posts[-1]["deployedAt"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+        at = datetime.datetime.fromtimestamp(Fake.posts[-1]["deployed_at_ms"] / 1000, datetime.timezone.utc)
         self.assertLessEqual(abs((at - before).total_seconds()), 60)
         self.assertIn("取运行时刻", err)
         code, out, err = self.run_("--env", "production", pipeline=False, extra_env={"XSOS_RELEASE_PIPELINE": "1"})
@@ -912,10 +845,9 @@ class CountingRulesTest(Base):
         wrapper.write_text('#!/usr/bin/env bash\n"$@"\nrc=$?\nexit $rc\n')
         wrapper.chmod(0o755)
         env = {k: v for k, v in os.environ.items() if k not in ("GITHUB_ACTIONS", "XSOS_RELEASE_PIPELINE", "XSOS_WBS_KEY")}
-        env.update({"XSOS_RELEASE_KEY": "k", "XSOS_WBS_URL": self.wbs_url, "XSOS_DUAL_WRITE_LOG": str(self.log),
-                    "XSOS_WBS_KEY_FILE": str(self.home / "missing.key")})
+        env.update({"XSOS_WBS_KEY": "wbsk_secret", "XSOS_WBS_URL": self.wbs_url})
         p = subprocess.run(["bash", str(wrapper), sys.executable, str(SCRIPT), "--repo-dir", str(self.repo),
-                            "--url", self.url, "--env", "production", "--version", self.base],
+                            "--env", "production", "--version", self.base],
                            capture_output=True, text=True, env=env)
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("发布脚本 record_release.sh", p.stderr)
@@ -925,10 +857,10 @@ class CountingRulesTest(Base):
         self.commit("feat(WP-BE-211): x\n\nWork-Package: WP-BE-211")
         now = datetime.datetime.now(datetime.timezone.utc)
         late = (now + datetime.timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        code, out, err = self.run_("--env", "test", "--deployed-at", late, wbs_key="wbsk_secret")
+        code, out, err = self.run_("--env", "test", "--deployed-at", late)
         self.assertEqual(code, 1)
         self.assertIn("将来", err)
-        self.assertEqual((Fake.posts, Fake.wbs_posts), ([], []))
+        self.assertEqual(Fake.posts, [])
         soon = (now + datetime.timedelta(minutes=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
         code, out, err = self.run_("--env", "test", "--deployed-at", soon)
         self.assertEqual(code, 0, err)
@@ -936,13 +868,13 @@ class CountingRulesTest(Base):
     # ---------- ⑤ 仓库名 ----------
 
     def test_repo_alias_normalized(self):
-        """别名（xsos_admin、本机目录名）换成 GitHub 名再写两边，查上次登记也用标准名。"""
+        """别名（xsos_admin、本机目录名）换成 GitHub 名再登记，查上次登记也用标准名。"""
         Fake.latest = {"version": self.base}
         self.commit("feat(WP-BE-211): x\n\nWork-Package: WP-BE-211")
-        code, out, err = self.run_("--env", "test", "--repo", "xsos_admin", wbs_key="wbsk_secret")
+        code, out, err = self.run_("--env", "test", "--repo", "xsos_admin")
         self.assertEqual(code, 0, err)
-        self.assertEqual((Fake.posts[-1]["repo"], Fake.wbs_posts[-1]["repo"]), ("xsos-admin", "xsos-admin"))
-        self.assertIn("repo=xsos-admin", Fake.gets[-1])
+        self.assertEqual(Fake.posts[-1]["repo"], "xsos-admin")
+        self.assertEqual(Fake.gets[-1]["repo"], "xsos-admin")
         code, out, err = self.run_("--env", "test", "--repo", "base_connection")
         self.assertEqual(Fake.posts[-1]["repo"], "laowuniupi")
 
@@ -960,25 +892,24 @@ class CountingRulesTest(Base):
 
     def test_repo_name_unresolved_fails(self):
         sh(self.repo, "git", "remote", "set-url", "origin", "https://gitee.com/someone/thing.git")
-        code, out, err = self.run_("--env", "test", "--repo", "not-in-table", wbs_key="wbsk_secret")
+        code, out, err = self.run_("--env", "test", "--repo", "not-in-table")
         self.assertEqual(code, 1)
         self.assertIn("认不出 GitHub 仓库名", err)
         sh(self.repo, "git", "remote", "remove", "origin")
         code, out, err = self.run_("--env", "test")
         self.assertEqual(code, 1)
-        self.assertEqual((Fake.posts, Fake.wbs_posts), ([], []))
+        self.assertEqual(Fake.posts, [])
 
     # ---------- 其他 ----------
 
     def test_tests_offline(self):
-        """测试只连本地假服务器：两个地址都是 127.0.0.1，且请求确实落在假服务器上。"""
-        for url in (self.url, self.wbs_url):
-            self.assertTrue(url.startswith("http://127.0.0.1:"), url)
+        """测试只连本地假服务器：地址是 127.0.0.1，且请求确实落在假服务器上。"""
+        self.assertTrue(self.wbs_url.startswith("http://127.0.0.1:"), self.wbs_url)
         Fake.latest = {"version": self.base}
         self.commit("feat(WP-BE-211): x\n\nWork-Package: WP-BE-211")
-        code, out, err = self.run_("--env", "test", wbs_key="wbsk_secret")
+        code, out, err = self.run_("--env", "test")
         self.assertEqual(code, 0, err)
-        self.assertEqual((len(Fake.gets), len(Fake.posts), len(Fake.wbs_posts)), (1, 1, 1))
+        self.assertEqual((len(Fake.gets), len(Fake.posts), Fake.others), (1, 1, []))
 
 
 class PackagesInSubjectTest(unittest.TestCase):
