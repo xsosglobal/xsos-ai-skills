@@ -658,14 +658,14 @@ class ReviewSpecTest(unittest.TestCase):
         self.module = load()
 
     def test_a_complete_spec_raises_nothing(self):
-        spec = {**MINIMAL_SPEC, "depends_on": "WP-BE-001", "outputs": "对账接口, 测试", "changelog": "新增对账差异表",
+        spec = {**MINIMAL_SPEC, "task": "T-0001", "depends_on": "WP-BE-001", "outputs": "对账接口, 测试", "changelog": "新增对账差异表",
                 "acceptance": ["差异表列出金额不一致的行项并标红（测试：TestDiffRows）", "金额一致的行项不出现在差异表里（测试：TestDiffRows）"],
                 "acceptance_en": ["Rows with mismatched amounts are listed", "Matching rows are absent"],
                 "verification": ["internal/x/diff_test.go:TestDiffRows"]}
         self.assertEqual([], self.module.review_spec(spec))
 
     def test_each_acceptance_item_names_a_listed_test(self):
-        base = {**MINIMAL_SPEC, "depends_on": "WP-BE-001", "outputs": "对账接口, 测试", "changelog": "新增对账差异表",
+        base = {**MINIMAL_SPEC, "task": "T-0001", "depends_on": "WP-BE-001", "outputs": "对账接口, 测试", "changelog": "新增对账差异表",
                 "acceptance_en": ["a", "b", "c"]}
         spec = {**base, "acceptance": ["差异表列出金额不一致的行项（测试：TestDiffRows）", "金额一致的行项不出现在差异表里",
                                        "导出文件带差异列（测试：TestExportGhost）"],

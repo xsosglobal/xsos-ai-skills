@@ -6,7 +6,8 @@
 
 - spec 带 task 时，需求章节多一行「- 所属任务：T-0001」，紧跟在来源后面（测试：test_task_line_written）
 - 开关打开时 spec 缺 task 或格式不对，拒绝写入且文件不变（测试：test_task_required_when_enabled）
-- 开关打开时，PR 新增的包没写所属任务，检查失败并给出要补的写法（测试：test_new_package_without_task_fails）
+- 开关打开时，PR 新增的包没写所属任务，或只写在 02-wbs 的范围里，检查失败并给出要补的写法（测试：test_new_package_without_task_fails、test_task_only_in_scope_fails）
+- 开关打开时，PR 新增的包没有可反查的来源，检查失败（测试：test_new_package_without_source_fails）
 - 目标分支已有的包没写，不报错（测试：test_existing_package_ignored）
 - PR 里删掉开关文件，仍然拦（测试：test_switch_removed_in_pr_still_blocks）
 - 没开开关的仓库只提示，退出码 0（测试：test_disabled_only_warns）
@@ -16,7 +17,8 @@ English:
 
 - The task line is written right after the source line.
 - With the switch on, a missing or malformed task is refused and files stay unchanged.
-- With the switch on, a new package without a task fails the check with the line to add.
+- With the switch on, a new package without a task, or with it only in the 02-wbs scope, fails the check with the line to add.
+- With the switch on, a new package without a traceable source fails the check.
 - Existing packages are ignored.
 - Removing the switch in the same pull request does not bypass the check.
 - Without the switch the check only warns.
@@ -25,7 +27,7 @@ English:
 Verification:
 
 - xsos-wbs-author/tests/test_add_work_package_task.py test_task_line_written、test_task_required_when_enabled
-- xsos-wbs-pack/tests/test_check_package_task.py test_new_package_without_task_fails、test_existing_package_ignored、test_switch_removed_in_pr_still_blocks、test_disabled_only_warns、test_git_error_fails
+- xsos-wbs-pack/tests/test_check_package_task.py test_new_package_without_task_fails、test_task_only_in_scope_fails、test_new_package_without_source_fails、test_existing_package_ignored、test_switch_removed_in_pr_still_blocks、test_disabled_only_warns、test_git_error_fails
 
 ## AC-QA-002 模块变化日志检查（改了代码必须改根目录 CHANGELOG.md）
 

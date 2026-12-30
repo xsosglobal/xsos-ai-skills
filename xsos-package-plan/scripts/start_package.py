@@ -37,6 +37,7 @@ HERE = Path(__file__).resolve().parent
 AUTHOR = Path(os.environ.get("XSOS_WBS_AUTHOR") or HERE.parents[1] / "xsos-wbs-author" / "scripts" / "add_work_package.py")
 STEPS = ["fetch", "number", "worktree", "write", "commit", "push", "pr"]
 SERIES_BY_LAYER = {"frontend": "FE", "backend": "BE"}
+TASK_SWITCH = "package-task.enabled"
 LOCK_PREFIX = "refs/xsos/wp/"
 MAX_LOCK_TRIES = 5
 MAX_PUSH_TRIES = 3
@@ -166,8 +167,14 @@ def build_spec(task: dict, wp: str, series: str) -> dict:
         "requirements": reqs or [t["title"].strip()],
         "acceptance": [f"{x['text'].strip()}（测试：{x['test'].strip()}）" for x in items],
         "source": source,
+        "task": owning_task(task) or None,
         "outputs": t.get("outputs") or "待开发时补充",
     }
+
+
+def owning_task(task: dict) -> str:
+    """所属任务编号（T-0001）。任务文件里的 task 是方案里的那一项，所以另起名 owningTask。"""
+    return str((task.get("task") or {}).get("owningTask") or task.get("owningTask") or "").strip()
 
 
 def check_task(task: dict) -> None:
@@ -248,7 +255,18 @@ class Start:
 
     def s_fetch(self):
         git(self.repo, "fetch", "--prune", self.remote)
+        self.check_owning_task()
         return f"{self.remote}/{self.integration} @ {git(self.repo, 'rev-parse', '--short', f'{self.remote}/{self.integration}')}"
+
+    def check_owning_task(self):
+        """仓库开了开关就必须有所属任务；取号之前就停，不白占一个包号（WP-QA-003）。"""
+        value = owning_task(self.task)
+        switch = git(self.repo, "ls-tree", "--name-only", f"{self.remote}/{self.integration}", "--", f"docs/wbs/{TASK_SWITCH}")
+        if value and not (re.fullmatch(r"T-(?:0\d{3}|[1-9]\d{3,8})", value) and int(value[2:])):
+            raise StepError(f"所属任务「{value}」不是任务编号，写成 T-0001 这样")
+        if switch and not value:
+            raise StepError("这个仓库要求新包写所属任务：先在玄枢任务中心「按任务」找到它归哪个任务，"
+                            "把编号填进任务文件的 owningTask；没有合适的任务先问产品负责人，不要编")
 
     def s_number(self):
         srcs = number_sources(self.repo, self.remote, self.integration, self.series)
