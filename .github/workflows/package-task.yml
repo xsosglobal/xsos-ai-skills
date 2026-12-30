@@ -1,0 +1,28 @@
+# 新立的包必须在需求章节写来源和所属任务（WP-QA-011；规则见 xsos-ai-skills WP-QA-003）。
+# 只查本次 PR 新增的包，老包不受影响。只在合到 main 的 PR 上运行。
+name: package-task
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  package-task:
+    name: 新包所属任务
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: 取规则脚本
+        run: git clone --depth 1 --branch main https://github.com/xsosglobal/xsos-ai-skills.git "$RUNNER_TEMP/rules"
+      - name: 检查新增的包
+        env:
+          PR_BASE: ${{ github.base_ref }}
+        run: |
+          python3 "$RUNNER_TEMP/rules/xsos-wbs-pack/scripts/check_package_task.py" "origin/$PR_BASE..HEAD" docs/wbs

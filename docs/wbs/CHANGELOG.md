@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 2026-12-30 — WP-QA-011 打开新包所属任务检查：代码完成，todo → review
+
+- 新增 .github/workflows/package-task.yml 和开关文件 package-task.enabled；只查合到 main 的 PR 里新增的包。
+- English: WP-QA-011 turns on the owning-task check for new packages.
+
 ## 2026-12-30
 
 - `WP-QA-011` WP-QA-011 立包（todo）：打开新包所属任务检查，老包不受影响。
