@@ -18,6 +18,7 @@ Verification:
 
 - `.github/workflows/package-task.yml` 本包代码 PR 上运行通过
 - 人工：在临时提交里加一个没写所属任务的包，本机跑检查退出 1；核对流程只对这一个目标分支触发
+- 人工：2026-12-30 代码 PR #55 上「新包所属任务」检查通过并已合并；本机加一个没写所属任务的假包，检查退出 1 并点名包号，老包不报；流程只写了合到 main 的 PR 触发。
 
 ## AC-QA-003 新立的包必须写所属任务（CI 拦截）
 
@@ -47,6 +48,7 @@ Verification:
 
 - xsos-wbs-author/tests/test_add_work_package_task.py test_task_line_written、test_task_required_when_enabled
 - xsos-wbs-pack/tests/test_check_package_task.py test_new_package_without_task_fails、test_task_only_in_scope_fails、test_new_package_without_source_fails、test_existing_package_ignored、test_switch_removed_in_pr_still_blocks、test_disabled_only_warns、test_git_error_fails
+- 人工：2026-12-30 已在 22 个仓库打开，每个仓库都验证过：正常包通过，没写所属任务的假包被拦并点名。
 
 ## AC-QA-002 模块变化日志检查（改了代码必须改根目录 CHANGELOG.md）
 

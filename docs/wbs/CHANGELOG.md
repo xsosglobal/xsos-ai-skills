@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 2026-12-30 — 核对证据后转 done：WP-QA-003、WP-QA-011
+
+- 来源：内部：产品负责人 2026-12-30 同意，已上线的包逐个核对，证据齐的改成完成。
+- 证据写在 06-acceptance.md 各包验收末尾。
+- English: Moved verified, released packages from review to done.
+
 ## 2026-12-30 — WP-QA-011 打开新包所属任务检查：代码完成，todo → review
 
 - 新增 .github/workflows/package-task.yml 和开关文件 package-task.enabled；只查合到 main 的 PR 里新增的包。
