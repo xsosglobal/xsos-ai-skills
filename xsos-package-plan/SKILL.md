@@ -76,31 +76,30 @@ python3 scripts/start_package.py --repo-dir ~/work/gitee/xsos_admin --task task.
 每次发到测试或生产的**最后一步**调用（CI 和手动发布脚本都一样）：
 
 ```bash
-XSOS_RELEASE_KEY=*** python3 scripts/record_release.py --repo-dir . --env test --version "$GITHUB_SHA"
+XSOS_WBS_KEY=*** python3 scripts/record_release.py --repo-dir . --env test --version "$GITHUB_SHA"
 # 手动补登必须给真实切换完成时间；多应用仓库（xsos-apps）必须给 --app
 python3 scripts/record_release.py --repo-dir ~/work/gitee/xsos-apps --app deviation-request --env production \
   --version <sha> --deployed-at 2026-12-17T10:30:00+08:00
 ```
 
-- 按提交里的 `Work-Package: WP-…` 尾注、`feat(WP-…)` / `release(WP-…,WP-…)` 标题，以及 `Merge pull request #N from owner/feature/WP-…` 合并标题里分支名带的包号（`release/WP-BE-348-349-…` 这种压缩写法算 348 和 349），算出这次比上次多发出去的包，登记到需求讨论 `POST /releases`。正文里顺手提到的包号不算；分支名不带 `WP-` 前缀的（如 `release/1120-label-337-338`）也不猜。
+- 按提交里的 `Work-Package: WP-…` 尾注、`feat(WP-…)` / `release(WP-…,WP-…)` 标题，以及 `Merge pull request #N from owner/feature/WP-…` 合并标题里分支名带的包号（`release/WP-BE-348-349-…` 这种压缩写法算 348 和 349），算出这次比上次多发出去的包，登记到 WBS 中心 `POST /ledger/releases`。正文里顺手提到的包号不算；分支名不带 `WP-` 前缀的（如 `release/1120-label-337-338`）也不猜。
 - **计入规则（WP-REL-001）**：区间里带包号的提交还要改了 `docs/wbs/` 以外的文件，这个包才算这次上线；只改 docs/wbs 的立包、改状态、补证据提交不算（纯文档包改 `docs/` 其他目录照算）。合并提交按它对第一个父提交的改动算。
-- **多应用仓库**（仓库名表 `references/repo-names.json` 里标 `multiApp`，现为 xsos-apps）必须带 `--app <应用名>`，只算改了 `apps/<应用名>/` 下文件的提交；`tools/`、`.github/` 等公共目录本包不登记。不带 `--app`、`apps/<应用名>/` 不存在、单应用仓库带了 `--app`，都退出 1，需求讨论与 WBS 中心都不写。应用名写进 WBS 中心请求体（`app`）、标准输出与本机记录；需求讨论接口不收 `app` 字段，请求体不变。
-  - 需求讨论不分应用：「上次」取该仓库该环境最近一条不同版本的登记（可能是别的应用的），两个应用交替发布时，中间只发了另一个应用的那段提交会漏算；WP-REL-003 改从 WBS 中心按应用读上次后消除。
-- **上线时间 `--deployed-at`**：ISO 8601 带时区（`+08:00` 或 `Z`），换成 UTC 写两边。手动登记必填，不传退出 1；流水线不传就取运行时刻并提示一行——流水线指 GitHub Actions（`GITHUB_ACTIONS=true`）、`XSOS_RELEASE_PIPELINE=1`，以及门户 `scripts/record_release.sh`、玄枢 `scripts/record-release.sh` 这两个发布脚本调用。晚于当前 5 分钟以上退出 1。`--dry-run` 不传按运行时刻预演。
+- **多应用仓库**（仓库名表 `references/repo-names.json` 里标 `multiApp`，现为 xsos-apps）必须带 `--app <应用名>`，只算改了 `apps/<应用名>/` 下文件的提交；`tools/`、`.github/` 等公共目录本包不登记。不带 `--app`、`apps/<应用名>/` 不存在、单应用仓库带了 `--app`，都退出 1，不登记。请求体与标准输出带 `app`，单应用仓库不带。
+- **上线时间 `--deployed-at`**：ISO 8601 带时区（`+08:00` 或 `Z`），换成 UTC 再登记。手动登记必填，不传退出 1；流水线不传就取运行时刻并提示一行——流水线指 GitHub Actions（`GITHUB_ACTIONS=true`）、`XSOS_RELEASE_PIPELINE=1`，以及门户 `scripts/record_release.sh`、玄枢 `scripts/record-release.sh` 这两个发布脚本调用。晚于当前 5 分钟以上退出 1。`--dry-run` 不传按运行时刻预演。
 - **推快照的清单位置与分支**：先认 `docs/wbs/02-wbs.md`，没有才认 `docs/wbs/<目录>/02-wbs.md`（一层）；分支认 origin/develop、origin/main，两个都没有才认 origin/master。发布提交不在这些分支上（从发布分支出版本）时不推，靠宿主机每 10 分钟补快照。
-- **第一次登记只记版本**（需求讨论里该仓库该环境没有上次）：包清单为空，不再按 02-wbs 全部算。退回到旧版本（回滚）也只登记版本。上次和这次的版本在两条分支上时（从发布分支出版本），记这次多出来的包，上次那条分支已发过的不重复记；两个版本没有共同历史、或本机没有上次的提交，只登记版本并告警。
-- **仓库名统一为 GitHub 仓库名**：`--repo` 先查仓库名表（`xsos_admin` → `xsos-admin`、本机目录名 → 标准名），表里没有就按 git 远端 origin 的 GitHub 仓库名，仍得不到退出 1。两边（含查上次登记）都用标准名。
-- 退出码：0 发布照常；1 参数不对（上面几条，两边都没写，不论 `--strict`）或加了 `--strict` 且需求讨论登记失败；2 参数格式错。
+- **第一次登记只记版本**（WBS 中心里该仓库、该应用、该环境没有上次）：包清单为空，不再按 02-wbs 全部算。退回到旧版本（回滚）也只登记版本。上次和这次的版本在两条分支上时（从发布分支出版本），记这次多出来的包，上次那条分支已发过的不重复记；两个版本没有共同历史、或本机没有上次的提交，只登记版本并告警。
+- **仓库名统一为 GitHub 仓库名**：`--repo` 先查仓库名表（`xsos_admin` → `xsos-admin`、本机目录名 → 标准名），表里没有就按 git 远端 origin 的 GitHub 仓库名，仍得不到退出 1。登记与查上次都用标准名。
+- 退出码：0 发布照常；1 参数不对（上面几条，没登记，不论 `--strict`）或加了 `--strict` 且登记失败；2 参数格式错。
 - 三条回归（2026-12-17 补登台账时暴露）：注册中心 54ecb59 区间里只有 BE-063 改了代码，只登 BE-063；xsos-apps 只发偏差单、首登算出 225 包，现在只记版本且按应用算；立包提交被算成上线，现在不算。测试见 `tests/test_record_release.py` 的 `CountingRulesTest`。
 - **登记失败只告警，不让发布失败**；只说明「发到哪了」，不改 02-wbs status、不判 done（done 仍按上生产时的基线比对）。
-- **双写 WBS 中心（WP-REL-002，迁移期）**：需求讨论写完后，同一份登记（版本、包清单、上线时间）再写 WBS 中心 `POST /ledger/releases`，仓库名用 GitHub 标准名（WP-REL-001 起需求讨论也用标准名）。
-  - 地址 `XSOS_WBS_URL`，缺省是 WBS 中心生产 `https://platform.szsyforging.com/api/v1/discussion/wbs-center`（WP-REL-004；要写测试站时设为 `https://platform-test.szsyforging.com/api/v1/discussion/wbs-center`）。钥匙每个仓库一把：先读 `XSOS_WBS_KEY`（CI 用仓库机密），没有再读本机 `~/.xsos/wbs-center/<仓库标准名>.key`（必须 600，`XSOS_WBS_KEY_FILE` 可改路径）；都没有就只写需求讨论，提示一行。
-  - WBS 中心任何失败（连不上、401、422 未立包、409 等）都以 `::warning::WBS 中心双写失败（不影响发布与需求讨论登记）` 告警，**不挡需求讨论、不改退出码**；`--strict` 只管需求讨论。空包清单（回滚）WBS 中心暂不收，只提示。
-  - 同一版本重跑时沿用需求讨论已登记的包清单与上线时间，WBS 中心幂等重放。
-  - 每次结果追加一行到 `~/.xsos/wbs-center/dual-write.jsonl`（`XSOS_DUAL_WRITE_LOG`，600，不含钥匙）；GitHub Actions 里另写进步骤摘要。两边每天由 WBS 中心比对（xsos-wbs WP-FS-004）。
-  - 多应用仓库的请求体带 `app`，单应用仓库不带。
+- **只写 WBS 中心（WP-REL-003）**：登记与「上次版本」都走 WBS 中心，用同一把钥匙。上次取 `GET /ledger/releases/latest`，多应用仓库按应用分开。
+  - 地址 `XSOS_WBS_URL`，缺省是 WBS 中心生产 `https://platform.szsyforging.com/api/v1/discussion/wbs-center`（要写测试站时设为 `https://platform-test.szsyforging.com/api/v1/discussion/wbs-center`）。钥匙每个仓库一把：先读 `XSOS_WBS_KEY`（CI 用仓库机密），没有再读本机 `~/.xsos/wbs-center/<仓库标准名>.key`（必须 600，`XSOS_WBS_KEY_FILE` 可改路径）。
+  - 没有钥匙、读不到上次、连不上、401、422 未立包、5xx 等都算登记失败：以 `::warning::发布登记失败（不影响发布）` 告警，退出 0，`--strict` 退出 1。读不到上次时不登记，不会当成第一次。
+  - 同一版本重跑时沿用已登记的包清单与上线时间，WBS 中心幂等重放。退回到以前登记过的版本时，WBS 中心不改已有记录、返回 409，按登记失败告警。
+  - `--dry-run` 不写，有钥匙时会读上次；没有钥匙也能预演，但包清单按第一次算。GitHub Actions 里结果另写一行步骤摘要。
+  - 漏登的包走 WBS 中心补登（要写原因），不改已有记录。
 - **先推快照再写发布（WP-REL-005）**：写 WBS 中心发布之前，用同一把钥匙把本次发布提交的 docs/wbs 推成快照 `POST /ledger/snapshots`，刚立的包马上发布也不会被 422「还没在快照里立包」（以前要等宿主机补齐，最多晚 15 分钟）。
   - 只在提交位于本机 `origin/develop` 或 `origin/main` 上时推（WBS 中心只收这两个分支，develop 优先）；不在时跳过并提示一行，照常写发布。只看本机远端跟踪分支，不 fetch。
   - 提交在分支上但不是分支头（回退、发布期间又合了提交）时，推分支头的快照，不把 WBS 中心「最近快照」倒回旧提交。
   - files 为该提交 docs/wbs 下全部 `.md`（含子目录），与宿主机快照补齐同一取法，同一提交两边互为幂等；`validation` 如实写 `xsos-wbs-pack/scripts/validate_wbs_pack.py` 对该提交整仓文件的结果（passed / failed），校验器跑不起来就不带；不带 `app`（xsos-apps 快照整仓）。
-  - 201 新快照、200 已有都算成功；任何失败以 `::warning::WBS 中心推快照失败（不影响发布与需求讨论登记）` 告警，照样写发布，不改退出码。结果写进标准输出 JSON 的 `wbsSnapshot`、本机记录与 Actions 步骤摘要；`--dry-run` 不推，只打印将推的分支、提交与文件数。
+  - 201 新快照、200 已有都算成功；任何失败以 `::warning::WBS 中心推快照失败（不影响发布）` 告警，照样写发布，不改退出码。结果写进标准输出 JSON 的 `wbsSnapshot` 与 Actions 步骤摘要；`--dry-run` 不推，只打印将推的分支、提交与文件数。

@@ -1,5 +1,15 @@
 # CHANGELOG
 
+## 2026-12-30 — WP-REL-003 发布登记只写 WBS 中心（实现），todo → review
+
+- 来源：内部：产品负责人 2026-12-18 定，双写之后删掉旧逻辑。
+- record_release.py 不再请求需求讨论；「上次版本」用仓库钥匙从 WBS 中心读，多应用仓库按应用分开，两个应用交替发布时不再少算。
+- 登记失败（没有钥匙、读不到上次、连不上、4xx、5xx）告警、退出 0，--strict 退出 1；读不到上次时不登记。
+- 删除双写本机记录、旧地址与旧密钥的读取，以及指向旧接口的 --url 参数。
+- 退回到以前登记过的版本时，WBS 中心返回 409、已有记录不改，按登记失败告警。
+- 合并即对取 main 的流水线生效；Mac 本机仓库更新后，本机发布脚本才生效。各仓库的发布脚本仍以旧密钥作前置判断，改完之前不能删旧密钥。
+- English: The release recorder now reads and writes only the WBS center; the discussion ledger path and dual-write log are gone.
+
 ## 2026-12-30 — 核对证据后转 done：WP-QA-003、WP-QA-011
 
 - 来源：内部：产品负责人 2026-12-30 同意，已上线的包逐个核对，证据齐的改成完成。
